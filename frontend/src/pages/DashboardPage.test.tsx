@@ -5,6 +5,7 @@ import { eventApi } from "../features/events/api";
 import { profileApi } from "../features/profiles/api";
 import { taskApi } from "../features/tasks/api";
 import type { Task } from "../features/tasks/types";
+import { ASSISTANT_DATA_CHANGED_EVENT } from "../lib/api";
 import { DashboardPage } from "./DashboardPage";
 
 vi.mock("../features/tasks/api", () => ({
@@ -97,6 +98,22 @@ describe("DashboardPage", () => {
     expect(await screen.findByText("Your local workspace is ready.")).toBeInTheDocument();
     expect(screen.getByText(/empty schedule is valid/i)).toBeInTheDocument();
     expect(screen.getByText(/no account, cloud sync, or AI service is required/i)).toBeInTheDocument();
+  });
+
+  it("reloads tasks after an assistant task mutation succeeds", async () => {
+    mockedTaskApi.list
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([fictionalTask]);
+
+    render(<DashboardPage />);
+    await screen.findByText("Your local workspace is ready.");
+
+    window.dispatchEvent(
+      new CustomEvent(ASSISTANT_DATA_CHANGED_EVENT, { detail: "tasks.create" }),
+    );
+
+    expect(await screen.findByText(fictionalTask.title)).toBeInTheDocument();
+    expect(mockedTaskApi.list).toHaveBeenCalledTimes(2);
   });
 
   it("shows an API failure and retries the local load", async () => {

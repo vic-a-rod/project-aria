@@ -57,6 +57,12 @@ This deliberately limited offline interpreter keeps the clean-install demo usefu
 without a model; the bounded language-model adapter remains the path for the full
 Version 1 command catalog.
 
+Successful assistant mutations publish a typed in-browser data-change signal after
+the confirmed API result returns. The matching task or event hook then reloads its
+profile-scoped collection, so dashboard metrics, lists, and the weekly agenda reflect
+the saved change without a page refresh. Previews, clarifications, and failed
+confirmations never publish that signal.
+
 ## Weekly agenda presentation
 
 The dashboard derives a read-only seven-day agenda from the task and event

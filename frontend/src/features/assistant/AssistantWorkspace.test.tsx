@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { assistantApi } from "./api";
 import { AssistantWorkspace } from "./AssistantWorkspace";
 import type { AssistantResult } from "./types";
+import { ASSISTANT_DATA_CHANGED_EVENT } from "../../lib/api";
 
 vi.mock("./api", () => ({
   assistantApi: {
@@ -76,11 +77,12 @@ describe("AssistantWorkspace", () => {
 
   it("shows a mutation preview and executes only after confirmation", async () => {
     const user = userEvent.setup();
-    const onTaskCreated = vi.fn();
+    const onDataChanged = vi.fn();
+    window.addEventListener(ASSISTANT_DATA_CHANGED_EVENT, onDataChanged);
     mockedApi.send.mockResolvedValue(preview);
     mockedApi.confirm.mockResolvedValue(completed);
 
-    render(<AssistantWorkspace onTaskCreated={onTaskCreated} />);
+    render(<AssistantWorkspace />);
     await user.type(screen.getByLabelText("Ask Aria"), "add task: Review fictional brief");
     await user.click(screen.getByRole("button", { name: "Send request" }));
 
@@ -89,13 +91,17 @@ describe("AssistantWorkspace", () => {
     const result = proposal.closest<HTMLElement>(".assistant-result");
     expect(result).not.toBeNull();
     expect(within(result!).getByText(/changes saved local data/i)).toBeInTheDocument();
-    expect(onTaskCreated).not.toHaveBeenCalled();
+    expect(onDataChanged).not.toHaveBeenCalled();
 
     await user.click(within(result!).getByRole("button", { name: "Confirm and save" }));
 
     await waitFor(() => expect(mockedApi.confirm).toHaveBeenCalledWith(preview.confirmation));
     expect(await screen.findByText(/Created “Review fictional brief”/)).toBeInTheDocument();
-    expect(onTaskCreated).toHaveBeenCalledOnce();
+    expect(onDataChanged).toHaveBeenCalledOnce();
+    expect((onDataChanged.mock.calls[0][0] as CustomEvent<string>).detail).toBe(
+      "tasks.create",
+    );
+    window.removeEventListener(ASSISTANT_DATA_CHANGED_EVENT, onDataChanged);
   });
 
   it("renders clarification without a confirmation action", async () => {
@@ -114,7 +120,7 @@ describe("AssistantWorkspace", () => {
       display_summary: "I need a task title before I can prepare that change.",
     });
 
-    render(<AssistantWorkspace onTaskCreated={vi.fn()} />);
+    render(<AssistantWorkspace />);
     await user.type(screen.getByLabelText("Ask Aria"), "add a task{Enter}");
 
     expect(await screen.findByText("What should the task be called?")).toBeInTheDocument();

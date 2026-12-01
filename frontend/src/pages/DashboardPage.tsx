@@ -247,7 +247,7 @@ export function DashboardPage() {
 
         <EventWorkspace onStateChange={setEventState} />
 
-        <AssistantWorkspace onTaskCreated={retry} />
+        <AssistantWorkspace />
 
         {testerConsoleEnabled && <TesterConsole taskCount={tasks.length} />}
       </main>

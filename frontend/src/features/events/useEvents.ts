@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { eventApi } from "./api";
-import { PROFILE_CHANGED_EVENT } from "../../lib/api";
+import { ASSISTANT_DATA_CHANGED_EVENT, PROFILE_CHANGED_EVENT } from "../../lib/api";
 import type { CalendarEvent, CalendarEventUpdate, NewCalendarEvent } from "./types";
 
 function eventAnchor(event: CalendarEvent): string {
@@ -56,8 +56,18 @@ export function useEvents() {
 
   useEffect(() => {
     const reload = () => void load();
+    const reloadAssistantEvent = (event: Event) => {
+      const commandName = (event as CustomEvent<unknown>).detail;
+      if (typeof commandName === "string" && commandName.startsWith("events.")) {
+        void load();
+      }
+    };
     window.addEventListener(PROFILE_CHANGED_EVENT, reload);
-    return () => window.removeEventListener(PROFILE_CHANGED_EVENT, reload);
+    window.addEventListener(ASSISTANT_DATA_CHANGED_EVENT, reloadAssistantEvent);
+    return () => {
+      window.removeEventListener(PROFILE_CHANGED_EVENT, reload);
+      window.removeEventListener(ASSISTANT_DATA_CHANGED_EVENT, reloadAssistantEvent);
+    };
   }, [load]);
 
   async function createEvent(draft: NewCalendarEvent): Promise<boolean> {

@@ -1,5 +1,9 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { ApiError, PROFILE_CHANGED_EVENT } from "../../lib/api";
+import {
+  announceAssistantDataChange,
+  ApiError,
+  PROFILE_CHANGED_EVENT,
+} from "../../lib/api";
 import { assistantApi } from "./api";
 import type { AssistantResult } from "./types";
 
@@ -8,10 +12,6 @@ interface ConversationItem {
   request: string;
   result?: AssistantResult;
   error?: string;
-}
-
-interface AssistantWorkspaceProps {
-  onTaskCreated: () => void | Promise<void>;
 }
 
 function errorMessage(error: unknown): string {
@@ -25,7 +25,7 @@ function formatValue(value: unknown): string {
   return String(value);
 }
 
-export function AssistantWorkspace({ onTaskCreated }: AssistantWorkspaceProps) {
+export function AssistantWorkspace() {
   const [text, setText] = useState("");
   const [items, setItems] = useState<ConversationItem[]>([]);
   const [sending, setSending] = useState(false);
@@ -76,8 +76,8 @@ export function AssistantWorkspace({ onTaskCreated }: AssistantWorkspaceProps) {
           item.id === itemId ? { ...item, result: completed, error: undefined } : item,
         ),
       );
-      if (completed.command_name === "tasks.create" && completed.status === "succeeded") {
-        await onTaskCreated();
+      if (completed.status === "succeeded") {
+        announceAssistantDataChange(completed.command_name);
       }
     } catch (error) {
       setItems((current) =>
@@ -104,7 +104,10 @@ export function AssistantWorkspace({ onTaskCreated }: AssistantWorkspaceProps) {
         {items.length === 0 && (
           <div className="assistant-intro">
             <strong>Try a real local command.</strong>
-            <span>Use “show my tasks” or “add task: Review the fictional brief”.</span>
+            <span>
+              Use “show my tasks”, “show my events”, or “add event: Fictional review on
+              2030-01-15”.
+            </span>
             <span>Aria previews saved changes and waits for your confirmation.</span>
           </div>
         )}

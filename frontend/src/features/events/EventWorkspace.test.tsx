@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eventApi } from "./api";
 import { EventWorkspace } from "./EventWorkspace";
 import type { CalendarEvent } from "./types";
+import { ASSISTANT_DATA_CHANGED_EVENT } from "../../lib/api";
 
 vi.mock("./api", () => ({
   eventApi: { list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn() },
@@ -58,5 +59,21 @@ describe("EventWorkspace", () => {
 
     await waitFor(() => expect(mockedEventApi.remove).toHaveBeenCalledWith(fictionalEvent.id));
     expect(screen.queryByText(fictionalEvent.title)).not.toBeInTheDocument();
+  });
+
+  it("reloads events after an assistant event mutation succeeds", async () => {
+    mockedEventApi.list
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([fictionalEvent]);
+
+    render(<EventWorkspace />);
+    await screen.findByText("No events yet.");
+
+    window.dispatchEvent(
+      new CustomEvent(ASSISTANT_DATA_CHANGED_EVENT, { detail: "events.create" }),
+    );
+
+    expect(await screen.findByText(fictionalEvent.title)).toBeInTheDocument();
+    expect(mockedEventApi.list).toHaveBeenCalledTimes(2);
   });
 });

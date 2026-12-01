@@ -1,6 +1,13 @@
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 const ACTIVE_PROFILE_KEY = "aria.activeProfileId";
 export const PROFILE_CHANGED_EVENT = "aria-profile-changed";
+export const ASSISTANT_DATA_CHANGED_EVENT = "aria-assistant-data-changed";
+
+export function announceAssistantDataChange(commandName: string): void {
+  window.dispatchEvent(
+    new CustomEvent(ASSISTANT_DATA_CHANGED_EVENT, { detail: commandName }),
+  );
+}
 
 export function getActiveProfileId(): string {
   return localStorage.getItem(ACTIVE_PROFILE_KEY) ?? "local-default";
