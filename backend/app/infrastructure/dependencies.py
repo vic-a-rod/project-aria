@@ -58,6 +58,7 @@ def create_assistant_service_dependency(
             )
         yield LocalAssistantService(
             TaskService(SqlAlchemyTaskRepository(session, profile_id), clock),
+            EventService(SqlAlchemyEventRepository(session, profile_id), clock),
             ActionService(SqlAlchemyActionRepository(session), clock),
             clock,
         )

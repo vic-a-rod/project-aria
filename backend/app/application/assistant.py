@@ -1,7 +1,7 @@
 import json
 import re
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 from hashlib import sha256
 from uuid import UUID, uuid4
 
@@ -29,8 +29,10 @@ from app.application.contracts import (
     SourceChannel,
 )
 from app.application.dispatcher import CommandDispatcher
+from app.application.events import EventService
 from app.application.tasks import TaskService, TaskView
 from app.domain.actions import ExecutionStatus
+from app.domain.events import Event, EventKind, EventSource, NewEvent
 from app.domain.tasks import NewTask
 
 
@@ -75,14 +77,28 @@ class LocalAssistantService:
         r"^(?:add|create)(?:\s+me)?\s+(?:a\s+)?task[.!?\s]*$",
         re.IGNORECASE,
     )
+    _LIST_EVENTS_PATTERN = re.compile(
+        r"^(?:show|list|view)(?:\s+me)?(?:\s+all)?\s+(?:my\s+)?events[.!?\s]*$",
+        re.IGNORECASE,
+    )
+    _CREATE_EVENT_PATTERN = re.compile(
+        r"^(?:add|create)(?:\s+me)?\s+(?:an?\s+)?event(?:\s*:\s*|\s+)(.+?)\s+on\s+(\d{4}-\d{2}-\d{2})[.!?\s]*$",
+        re.IGNORECASE,
+    )
+    _INCOMPLETE_CREATE_EVENT_PATTERN = re.compile(
+        r"^(?:add|create)(?:\s+me)?\s+(?:an?\s+)?event(?:\s*:\s*|\s+)?(.*)$",
+        re.IGNORECASE,
+    )
 
     def __init__(
         self,
         tasks: TaskService,
+        events: EventService,
         actions: ActionService,
         clock: Clock,
     ) -> None:
         self._tasks = tasks
+        self._events = events
         self._actions = actions
         self._clock = clock
         self._presenter = CommandResultPresenter(actions)
@@ -95,6 +111,8 @@ class LocalAssistantService:
         dispatcher = CommandDispatcher()
         dispatcher.register("tasks.list", IntentKind.READ, self._list_tasks)
         dispatcher.register("tasks.create", IntentKind.PROPOSED_MUTATION, self._create_task)
+        dispatcher.register("events.list", IntentKind.READ, self._list_events)
+        dispatcher.register("events.create", IntentKind.PROPOSED_MUTATION, self._create_event)
         return dispatcher.dispatch(
             command,
             AuthorizationContext.local(
@@ -107,13 +125,13 @@ class LocalAssistantService:
         proposal = self._actions.get_proposal(str(request.proposal_id))
         if proposal.profile_id != request.profile_id:
             raise AssistantConfirmationError("proposal does not belong to the active profile")
-        if proposal.action_type != "tasks.create":
+        if proposal.action_type not in {"tasks.create", "events.create"}:
             raise AssistantConfirmationError("unsupported assistant proposal")
 
         arguments = proposal.payload.get("arguments")
         if not isinstance(arguments, dict):
             raise AssistantConfirmationError("proposal arguments are invalid")
-        state_hash = self._state_hash(arguments)
+        state_hash = self._state_hash(proposal.action_type, arguments)
         self._actions.confirm(
             str(request.confirmation_id),
             token=request.token,
@@ -122,47 +140,63 @@ class LocalAssistantService:
         )
 
         try:
-            created = self._tasks.create(self._new_task(arguments))
+            if proposal.action_type == "tasks.create":
+                created_task = self._tasks.create(self._new_task(arguments))
+                result_data = {"task": self._task_data(created_task)}
+                reference = EvidenceReference(
+                    source_type=EvidenceSourceType.LOCAL_TASK,
+                    reference_id=str(created_task.task.id),
+                    summary=f'Created local task "{created_task.task.title}".',
+                    observed_at=self._clock.now(),
+                )
+                execution_summary = f'Task "{created_task.task.title}" was created locally.'
+                display_summary = f'Created “{created_task.task.title}” in your local task list.'
+                speakable_text = f'Created {created_task.task.title}.'
+            else:
+                created_event = self._events.create(self._new_event(arguments))
+                result_data = {"event": self._event_data(created_event)}
+                reference = EvidenceReference(
+                    source_type=EvidenceSourceType.LOCAL_EVENT,
+                    reference_id=str(created_event.id),
+                    summary=f'Created local event "{created_event.title}".',
+                    observed_at=self._clock.now(),
+                )
+                execution_summary = f'Event "{created_event.title}" was created locally.'
+                display_summary = f'Created “{created_event.title}” on {created_event.start_date}.'
+                speakable_text = f'Created {created_event.title}.'
         except (TypeError, ValueError) as error:
             self._actions.record_execution(
                 proposal.id,
                 str(request.confirmation_id),
                 status=ExecutionStatus.FAILED,
-                summary="The confirmed task could not be created.",
-                error_code="invalid_task_arguments",
+                summary="The confirmed change could not be created.",
+                error_code="invalid_assistant_arguments",
                 actor_id=request.actor_id,
             )
-            raise AssistantConfirmationError("confirmed task data is invalid") from error
+            raise AssistantConfirmationError("confirmed assistant data is invalid") from error
 
         self._actions.record_execution(
             proposal.id,
             str(request.confirmation_id),
             status=ExecutionStatus.SUCCEEDED,
-            summary=f'Task "{created.task.title}" was created locally.',
+            summary=execution_summary,
             error_code=None,
             actor_id=request.actor_id,
         )
         return CommandResult(
-            command_name="tasks.create",
+            command_name=proposal.action_type,
             correlation_id=uuid4(),
             status=ResultStatus.SUCCEEDED,
-            data={"task": self._task_data(created)},
-            evidence=(
-                EvidenceReference(
-                    source_type=EvidenceSourceType.LOCAL_TASK,
-                    reference_id=str(created.task.id),
-                    summary=f'Created local task "{created.task.title}".',
-                    observed_at=self._clock.now(),
-                ),
-            ),
+            data=result_data,
+            evidence=(reference,),
             reasoning=(
                 ReasoningDetail(
                     code="confirmed_user_action",
-                    summary="The saved task matches the explicitly confirmed preview.",
+                    summary="The saved record matches the explicitly confirmed preview.",
                 ),
             ),
-            display_summary=f'Created “{created.task.title}” in your local task list.',
-            speakable_text=f'Created {created.task.title}.',
+            display_summary=display_summary,
+            speakable_text=speakable_text,
         )
 
     def _interpret(self, text: str, request: AssistantRequest) -> CommandEnvelope:
@@ -177,6 +211,40 @@ class LocalAssistantService:
         if self._LIST_PATTERN.fullmatch(text):
             return CommandEnvelope(
                 intent=ReadIntent(name="tasks.list"),
+                **common,
+            )
+
+        if self._LIST_EVENTS_PATTERN.fullmatch(text):
+            return CommandEnvelope(intent=ReadIntent(name="events.list"), **common)
+
+        event_match = self._CREATE_EVENT_PATTERN.fullmatch(text)
+        if event_match:
+            title = event_match.group(1).strip(" .")
+            if len(title) > 200:
+                raise AssistantRequestError("event titles cannot exceed 200 characters")
+            try:
+                event_date = date.fromisoformat(event_match.group(2))
+            except ValueError as error:
+                raise AssistantRequestError("event dates must use YYYY-MM-DD") from error
+            return CommandEnvelope(
+                intent=ProposedMutationIntent(
+                    name="events.create",
+                    arguments=self._event_arguments(title, event_date, request.time_zone),
+                    reason="The user asked Aria to create a local all-day event.",
+                ),
+                idempotency_key=str(uuid4()),
+                **common,
+            )
+
+        incomplete_event_match = self._INCOMPLETE_CREATE_EVENT_PATTERN.fullmatch(text)
+        if incomplete_event_match:
+            return CommandEnvelope(
+                intent=ProposedMutationIntent(
+                    name="events.create",
+                    arguments={"title": incomplete_event_match.group(1).strip(" .")},
+                    reason="The user asked to create an event without all required details.",
+                ),
+                idempotency_key=str(uuid4()),
                 **common,
             )
 
@@ -207,7 +275,8 @@ class LocalAssistantService:
             )
 
         raise AssistantRequestError(
-            'Try “show my tasks” or “add task: Review the fictional brief”.'
+            'Try “show my tasks”, “show my events”, “add task: Review the fictional brief”, '
+            'or “add event: Fictional planning session on 2026-12-05”.'
         )
 
     def _list_tasks(self, command: CommandEnvelope) -> CommandResult:
@@ -286,7 +355,7 @@ class LocalAssistantService:
                     ),
                 ),
                 warnings=(),
-                state_hash=self._state_hash(arguments),
+                state_hash=self._state_hash("tasks.create", arguments),
                 proposal_expires_at=now + timedelta(minutes=15),
                 confirmation_reason="Creating the task changes saved local data.",
                 display_summary=f'Ready to create “{title}” with the shown defaults.',
@@ -294,17 +363,166 @@ class LocalAssistantService:
             ),
         )
 
-    def _state_hash(self, arguments: dict) -> str:
-        task_state = [
-            {"id": view.task.id, "updated_at": view.task.updated_at.isoformat()}
-            for view in self._tasks.list()
-        ]
+    def _list_events(self, command: CommandEnvelope) -> CommandResult:
+        events = self._events.list()
+        count = len(events)
+        summary = (
+            "You do not have any events in this profile."
+            if count == 0
+            else f"Found {count} event{'s' if count != 1 else ''} in chronological order."
+        )
+        return self._presenter.successful_read(
+            command,
+            data={"events": [self._event_data(event) for event in events]},
+            evidence=tuple(
+                EvidenceReference(
+                    source_type=EvidenceSourceType.LOCAL_EVENT,
+                    reference_id=str(event.id),
+                    summary=(
+                        f'Local {event.kind.value} "{event.title}" '
+                        f"from {event.source_type.value}."
+                    ),
+                    observed_at=self._clock.now(),
+                )
+                for event in events
+            ),
+            reasoning=(
+                ReasoningDetail(
+                    code="chronological_event_sort",
+                    summary="Events are returned in the repository's stable chronological order.",
+                    details={"event_count": count},
+                ),
+            ),
+            display_summary=summary,
+            speakable_text=summary,
+        )
+
+    def _create_event(self, command: CommandEnvelope) -> CommandResult:
+        arguments = dict(command.intent.arguments)
+        title = str(arguments.get("title", "")).strip()
+        if not title:
+            clarification = ClarificationRequest(
+                field="title",
+                question="What should the event be called?",
+                reason="An event title is required before Aria can prepare a preview.",
+            )
+        elif not arguments.get("start_date"):
+            clarification = ClarificationRequest(
+                field="start_date",
+                question="What date is the event? Please use YYYY-MM-DD.",
+                reason="A date is required before Aria can prepare an all-day event preview.",
+            )
+        else:
+            clarification = None
+        if clarification is not None:
+            return self._presenter.clarification(
+                command,
+                clarification,
+                reasoning=(
+                    ReasoningDetail(
+                        code="missing_required_field",
+                        summary=f"The event request is missing {clarification.field}.",
+                    ),
+                ),
+                display_summary="I need the event title and date before I can prepare that change.",
+                speakable_text=clarification.question,
+            )
+
+        now = self._clock.now()
+        return self._presenter.proposed_mutation(
+            command,
+            MutationPreview(
+                summary=(
+                    f'Create an all-day local event named "{title}" '
+                    f'on {arguments["start_date"]}.'
+                ),
+                changes=(ProposedChange(field="event", before=None, after=arguments),),
+                evidence=(
+                    ProposalEvidenceInput(
+                        EvidenceReference(
+                            source_type=EvidenceSourceType.USER_INPUT,
+                            reference_id=str(command.correlation_id),
+                            summary=f'The typed request asked to create "{title}".',
+                            observed_at=now,
+                        )
+                    ),
+                ),
+                reasoning=(
+                    ReasoningDetail(
+                        code="explicit_event_creation_request",
+                        summary="Aria mapped the explicit request to an all-day event preview.",
+                    ),
+                ),
+                warnings=(),
+                state_hash=self._state_hash("events.create", arguments),
+                proposal_expires_at=now + timedelta(minutes=15),
+                confirmation_reason="Creating the event changes saved local data.",
+                display_summary=f'Ready to create “{title}” on {arguments["start_date"]}.',
+                speakable_text=f'Ready to create {title}. Please confirm.',
+            ),
+        )
+
+    def _state_hash(self, action_type: str, arguments: dict) -> str:
+        if action_type == "tasks.create":
+            records = [
+                {"id": view.task.id, "updated_at": view.task.updated_at.isoformat()}
+                for view in self._tasks.list()
+            ]
+        else:
+            records = [
+                {"id": event.id, "updated_at": event.updated_at.isoformat()}
+                for event in self._events.list()
+            ]
         encoded = json.dumps(
-            {"arguments": arguments, "tasks": task_state},
+            {"action_type": action_type, "arguments": arguments, "records": records},
             sort_keys=True,
             separators=(",", ":"),
         )
         return sha256(encoded.encode()).hexdigest()
+
+    @staticmethod
+    def _event_arguments(title: str, start_date: date, time_zone: str) -> dict:
+        return {
+            "title": title,
+            "description": "",
+            "kind": EventKind.EVENT.value,
+            "all_day": True,
+            "start_at": None,
+            "end_at": None,
+            "start_date": start_date.isoformat(),
+            "end_date": (start_date + timedelta(days=1)).isoformat(),
+            "time_zone": time_zone,
+            "is_fixed": True,
+            "blocks_time": True,
+            "recurrence_rule": None,
+            "recurrence_time_zone": None,
+            "location": "",
+            "calendar_name": "Personal",
+            "source_type": EventSource.LOCAL.value,
+            "source_reference": None,
+        }
+
+    @staticmethod
+    def _new_event(arguments: dict) -> NewEvent:
+        return NewEvent(
+            title=str(arguments["title"]),
+            description=str(arguments.get("description", "")),
+            kind=EventKind(str(arguments.get("kind", EventKind.EVENT.value))),
+            all_day=bool(arguments.get("all_day", True)),
+            start_at=None,
+            end_at=None,
+            start_date=date.fromisoformat(str(arguments["start_date"])),
+            end_date=date.fromisoformat(str(arguments["end_date"])),
+            time_zone=str(arguments["time_zone"]),
+            is_fixed=bool(arguments.get("is_fixed", True)),
+            blocks_time=bool(arguments.get("blocks_time", True)),
+            recurrence_rule=arguments.get("recurrence_rule"),
+            recurrence_time_zone=arguments.get("recurrence_time_zone"),
+            location=str(arguments.get("location", "")),
+            calendar_name=str(arguments.get("calendar_name", "Personal")),
+            source_type=EventSource(str(arguments.get("source_type", EventSource.LOCAL.value))),
+            source_reference=arguments.get("source_reference"),
+        )
 
     @staticmethod
     def _task_arguments(title: str) -> dict:
@@ -357,4 +575,20 @@ class LocalAssistantService:
             "due_date": task.due_date.isoformat() if task.due_date else None,
             "priority_score": view.priority.score,
             "priority_reasons": list(view.priority.reasons),
+        }
+
+    @staticmethod
+    def _event_data(event: Event) -> dict:
+        return {
+            "id": event.id,
+            "title": event.title,
+            "kind": event.kind.value,
+            "all_day": event.all_day,
+            "start_at": event.start_at.isoformat() if event.start_at else None,
+            "end_at": event.end_at.isoformat() if event.end_at else None,
+            "start_date": event.start_date.isoformat() if event.start_date else None,
+            "end_date": event.end_date.isoformat() if event.end_date else None,
+            "time_zone": event.time_zone,
+            "calendar_name": event.calendar_name,
+            "source_type": event.source_type.value,
         }
