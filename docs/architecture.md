@@ -44,15 +44,16 @@ server-grade user isolation.
 
 The dashboard exposes the typed-command lifecycle through a profile-scoped assistant
 workspace. The offline vertical slice recognizes deterministic task and event list
-requests plus task creation and dated all-day event creation. Reads pass through the
-command dispatcher and return structured data, evidence, and reasoning. Creation
-requests persist a proposal and hashed confirmation token but do not create a record
-until the user explicitly confirms.
+requests, task creation and completion, and dated all-day event creation. Reads pass
+through the command dispatcher and return structured data, evidence, and reasoning.
+Mutations persist a proposal and hashed confirmation token but do not change a record
+until the user explicitly confirms. Task completion resolves an exact profile-scoped
+title or ID and asks for clarification instead of guessing between duplicate titles.
 
 At confirmation time the application recalculates the relevant profile-scoped list
-state hash, validates the one-use token, creates the record in the active profile,
-and records the execution. Incomplete creation requests return a clarification
-result. Unsupported language fails with local examples rather than silently guessing.
+state hash, validates the one-use token, applies the mutation in the active profile,
+and records the execution. Incomplete requests return a clarification result.
+Unsupported language fails with local examples rather than silently guessing.
 This deliberately limited offline interpreter keeps the clean-install demo useful
 without a model; the bounded language-model adapter remains the path for the full
 Version 1 command catalog.

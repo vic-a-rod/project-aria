@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -335,5 +335,161 @@ def test_event_confirmation_creates_once_in_active_profile(tmp_path) -> None:
                         profile_id="local-default",
                     )
                 )
+    finally:
+        engine.dispose()
+
+
+def test_task_completion_preview_requires_one_exact_profile_match(tmp_path) -> None:
+    engine = create_database_engine(
+        f"sqlite:///{(tmp_path / 'assistant-complete-preview.db').as_posix()}"
+    )
+    upgrade_database(engine)
+    sessions = create_session_factory(engine)
+    try:
+        with sessions() as session:
+            repository = SqlAlchemyTaskRepository(session, "local-default")
+            first = repository.create(task("Review fictional brief"), timestamp=NOW)
+            repository.create(task("Review fictional brief"), timestamp=NOW)
+            service = service_for(session)
+
+            ambiguous = service.submit(
+                AssistantRequest(
+                    text="complete task: Review fictional brief",
+                    profile_id="local-default",
+                )
+            )
+            assert ambiguous.status == ResultStatus.NEEDS_CLARIFICATION
+            assert ambiguous.clarification is not None
+            assert ambiguous.clarification.field == "task_id"
+            assert len(ambiguous.clarification.options) == 2
+
+            preview = service.submit(
+                AssistantRequest(
+                    text=f"complete task #{first.id}",
+                    profile_id="local-default",
+                )
+            )
+            assert preview.status == ResultStatus.REQUIRES_CONFIRMATION
+            assert preview.proposals[0].target is not None
+            assert preview.proposals[0].target.resource_id == str(first.id)
+            assert repository.list(completed=True) == []
+    finally:
+        engine.dispose()
+
+
+def test_task_completion_confirmation_revalidates_and_completes_once(tmp_path) -> None:
+    engine = create_database_engine(
+        f"sqlite:///{(tmp_path / 'assistant-complete-confirm.db').as_posix()}"
+    )
+    upgrade_database(engine)
+    sessions = create_session_factory(engine)
+    try:
+        with sessions() as session:
+            repository = SqlAlchemyTaskRepository(session, "local-default")
+            created = repository.create(task("Finish fictional walkthrough"), timestamp=NOW)
+            service = service_for(session)
+            preview = service.submit(
+                AssistantRequest(
+                    text="finish task: Finish fictional walkthrough",
+                    profile_id="local-default",
+                )
+            )
+            assert preview.confirmation is not None
+            confirmation = preview.confirmation
+            proposal = preview.proposals[0]
+
+            result = service.confirm(
+                AssistantConfirmation(
+                    proposal_id=proposal.proposal_id,
+                    confirmation_id=confirmation.confirmation_id,
+                    token=confirmation.token,
+                    profile_id="local-default",
+                )
+            )
+
+            assert result.status == ResultStatus.SUCCEEDED
+            assert result.command_name == "tasks.complete"
+            assert result.data["task"]["is_completed"] is True
+            completed = repository.list(completed=True)
+            assert [item.id for item in completed] == [created.id]
+
+            with pytest.raises(ActionStateError, match="already been used"):
+                service.confirm(
+                    AssistantConfirmation(
+                        proposal_id=proposal.proposal_id,
+                        confirmation_id=confirmation.confirmation_id,
+                        token=confirmation.token,
+                        profile_id="local-default",
+                    )
+                )
+    finally:
+        engine.dispose()
+
+
+def test_task_completion_cannot_discover_another_profiles_task(tmp_path) -> None:
+    engine = create_database_engine(
+        f"sqlite:///{(tmp_path / 'assistant-complete-profile.db').as_posix()}"
+    )
+    upgrade_database(engine)
+    sessions = create_session_factory(engine)
+    try:
+        with sessions() as session:
+            other_profile = ProfileService(
+                SqlAlchemyProfileRepository(session), FixedClock()
+            ).create(NewProfile(display_name="Fictional Separate Profile"))
+            SqlAlchemyTaskRepository(session, other_profile.id).create(
+                task("Other profile private task"), timestamp=NOW
+            )
+
+            result = service_for(session).submit(
+                AssistantRequest(
+                    text="complete task: Other profile private task",
+                    profile_id="local-default",
+                )
+            )
+
+            assert result.status == ResultStatus.NEEDS_CLARIFICATION
+            assert result.clarification is not None
+            assert "could not find" in result.clarification.question.lower()
+            assert result.proposals == ()
+    finally:
+        engine.dispose()
+
+
+def test_task_completion_rejects_confirmation_after_state_changes(tmp_path) -> None:
+    engine = create_database_engine(
+        f"sqlite:///{(tmp_path / 'assistant-complete-stale.db').as_posix()}"
+    )
+    upgrade_database(engine)
+    sessions = create_session_factory(engine)
+    try:
+        with sessions() as session:
+            repository = SqlAlchemyTaskRepository(session, "local-default")
+            created = repository.create(task("Review fictional changes"), timestamp=NOW)
+            service = service_for(session)
+            preview = service.submit(
+                AssistantRequest(
+                    text="complete task: Review fictional changes",
+                    profile_id="local-default",
+                )
+            )
+            assert preview.confirmation is not None
+            repository.update(
+                created.id,
+                {"notes": "Fictional intervening edit"},
+                timestamp=NOW + timedelta(minutes=1),
+            )
+
+            with pytest.raises(ActionStateError, match="target state has changed"):
+                service.confirm(
+                    AssistantConfirmation(
+                        proposal_id=preview.proposals[0].proposal_id,
+                        confirmation_id=preview.confirmation.confirmation_id,
+                        token=preview.confirmation.token,
+                        profile_id="local-default",
+                    )
+                )
+
+            assert repository.list(completed=True) == []
     finally:
         engine.dispose()

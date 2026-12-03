@@ -244,8 +244,8 @@ source indicators, and stable dashboard summaries.
 
 ### V1-U05 — Typed assistant workspace
 
-Status: in progress — offline task and all-day event read/create slices complete;
-confirmed mutations refresh the dashboard
+Status: in progress — offline task read/create/complete and all-day event read/create
+slices complete; confirmed mutations refresh the dashboard
 
 Display conversation, structured results, evidence, explanations, proposals,
 clarifications, confirmations, and execution outcomes.

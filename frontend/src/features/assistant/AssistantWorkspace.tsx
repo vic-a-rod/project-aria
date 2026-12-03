@@ -105,8 +105,8 @@ export function AssistantWorkspace() {
           <div className="assistant-intro">
             <strong>Try a real local command.</strong>
             <span>
-              Use “show my tasks”, “show my events”, or “add event: Fictional review on
-              2030-01-15”.
+              Use “show my tasks”, “complete task: Review the fictional brief”, or “add
+              event: Fictional review on 2030-01-15”.
             </span>
             <span>Aria previews saved changes and waits for your confirmation.</span>
           </div>

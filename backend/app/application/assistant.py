@@ -15,6 +15,7 @@ from app.application.command_results import (
 )
 from app.application.contracts import (
     ActorContext,
+    ClarificationOption,
     ClarificationRequest,
     CommandEnvelope,
     CommandResult,
@@ -25,12 +26,13 @@ from app.application.contracts import (
     ProposedMutationIntent,
     ReadIntent,
     ReasoningDetail,
+    ResourceReference,
     ResultStatus,
     SourceChannel,
 )
 from app.application.dispatcher import CommandDispatcher
 from app.application.events import EventService
-from app.application.tasks import TaskService, TaskView
+from app.application.tasks import TaskNotFoundError, TaskService, TaskView
 from app.domain.actions import ExecutionStatus
 from app.domain.events import Event, EventKind, EventSource, NewEvent
 from app.domain.tasks import NewTask
@@ -77,6 +79,18 @@ class LocalAssistantService:
         r"^(?:add|create)(?:\s+me)?\s+(?:a\s+)?task[.!?\s]*$",
         re.IGNORECASE,
     )
+    _COMPLETE_TASK_ID_PATTERN = re.compile(
+        r"^(?:complete|finish)(?:\s+the)?\s+task\s+#?(\d+)[.!?\s]*$",
+        re.IGNORECASE,
+    )
+    _COMPLETE_TASK_PATTERN = re.compile(
+        r"^(?:complete|finish)(?:\s+the)?\s+task(?:\s*:\s*|\s+)(.*)$",
+        re.IGNORECASE,
+    )
+    _INCOMPLETE_COMPLETE_TASK_PATTERN = re.compile(
+        r"^(?:complete|finish)(?:\s+the)?\s+task[.!?\s]*$",
+        re.IGNORECASE,
+    )
     _LIST_EVENTS_PATTERN = re.compile(
         r"^(?:show|list|view)(?:\s+me)?(?:\s+all)?\s+(?:my\s+)?events[.!?\s]*$",
         re.IGNORECASE,
@@ -111,6 +125,7 @@ class LocalAssistantService:
         dispatcher = CommandDispatcher()
         dispatcher.register("tasks.list", IntentKind.READ, self._list_tasks)
         dispatcher.register("tasks.create", IntentKind.PROPOSED_MUTATION, self._create_task)
+        dispatcher.register("tasks.complete", IntentKind.PROPOSED_MUTATION, self._complete_task)
         dispatcher.register("events.list", IntentKind.READ, self._list_events)
         dispatcher.register("events.create", IntentKind.PROPOSED_MUTATION, self._create_event)
         return dispatcher.dispatch(
@@ -125,7 +140,7 @@ class LocalAssistantService:
         proposal = self._actions.get_proposal(str(request.proposal_id))
         if proposal.profile_id != request.profile_id:
             raise AssistantConfirmationError("proposal does not belong to the active profile")
-        if proposal.action_type not in {"tasks.create", "events.create"}:
+        if proposal.action_type not in {"tasks.create", "tasks.complete", "events.create"}:
             raise AssistantConfirmationError("unsupported assistant proposal")
 
         arguments = proposal.payload.get("arguments")
@@ -152,6 +167,22 @@ class LocalAssistantService:
                 execution_summary = f'Task "{created_task.task.title}" was created locally.'
                 display_summary = f'Created “{created_task.task.title}” in your local task list.'
                 speakable_text = f'Created {created_task.task.title}.'
+            elif proposal.action_type == "tasks.complete":
+                completed_task = self._tasks.update(
+                    int(arguments["task_id"]), {"is_completed": True}
+                )
+                result_data = {"task": self._task_data(completed_task)}
+                reference = EvidenceReference(
+                    source_type=EvidenceSourceType.LOCAL_TASK,
+                    reference_id=str(completed_task.task.id),
+                    summary=f'Completed local task "{completed_task.task.title}".',
+                    observed_at=self._clock.now(),
+                )
+                execution_summary = (
+                    f'Task "{completed_task.task.title}" was completed locally.'
+                )
+                display_summary = f'Completed “{completed_task.task.title}”.'
+                speakable_text = f'Completed {completed_task.task.title}.'
             else:
                 created_event = self._events.create(self._new_event(arguments))
                 result_data = {"event": self._event_data(created_event)}
@@ -164,7 +195,7 @@ class LocalAssistantService:
                 execution_summary = f'Event "{created_event.title}" was created locally.'
                 display_summary = f'Created “{created_event.title}” on {created_event.start_date}.'
                 speakable_text = f'Created {created_event.title}.'
-        except (TypeError, ValueError) as error:
+        except (TaskNotFoundError, TypeError, ValueError) as error:
             self._actions.record_execution(
                 proposal.id,
                 str(request.confirmation_id),
@@ -216,6 +247,41 @@ class LocalAssistantService:
 
         if self._LIST_EVENTS_PATTERN.fullmatch(text):
             return CommandEnvelope(intent=ReadIntent(name="events.list"), **common)
+
+        complete_id_match = self._COMPLETE_TASK_ID_PATTERN.fullmatch(text)
+        if complete_id_match:
+            return CommandEnvelope(
+                intent=ProposedMutationIntent(
+                    name="tasks.complete",
+                    arguments={"task_id": int(complete_id_match.group(1))},
+                    reason="The user asked Aria to complete a local task.",
+                ),
+                idempotency_key=str(uuid4()),
+                **common,
+            )
+
+        complete_match = self._COMPLETE_TASK_PATTERN.fullmatch(text)
+        if complete_match:
+            return CommandEnvelope(
+                intent=ProposedMutationIntent(
+                    name="tasks.complete",
+                    arguments={"title": complete_match.group(1).strip(" .")},
+                    reason="The user asked Aria to complete a local task.",
+                ),
+                idempotency_key=str(uuid4()),
+                **common,
+            )
+
+        if self._INCOMPLETE_COMPLETE_TASK_PATTERN.fullmatch(text):
+            return CommandEnvelope(
+                intent=ProposedMutationIntent(
+                    name="tasks.complete",
+                    arguments={},
+                    reason="The user asked to complete a task without identifying it.",
+                ),
+                idempotency_key=str(uuid4()),
+                **common,
+            )
 
         event_match = self._CREATE_EVENT_PATTERN.fullmatch(text)
         if event_match:
@@ -276,7 +342,8 @@ class LocalAssistantService:
 
         raise AssistantRequestError(
             'Try “show my tasks”, “show my events”, “add task: Review the fictional brief”, '
-            'or “add event: Fictional planning session on 2026-12-05”.'
+            '“complete task: Review the fictional brief”, or '
+            '“add event: Fictional planning session on 2026-12-05”.'
         )
 
     def _list_tasks(self, command: CommandEnvelope) -> CommandResult:
@@ -361,6 +428,151 @@ class LocalAssistantService:
                 display_summary=f'Ready to create “{title}” with the shown defaults.',
                 speakable_text=f'Ready to create {title}. Please confirm.',
             ),
+        )
+
+    def _complete_task(self, command: CommandEnvelope) -> CommandResult:
+        arguments = dict(command.intent.arguments)
+        task_id = arguments.get("task_id")
+        requested_title = str(arguments.get("title", "")).strip()
+        views = self._all_task_views()
+        if task_id is not None:
+            matches = [view for view in views if view.task.id == int(task_id)]
+        elif requested_title:
+            normalized = requested_title.casefold()
+            matches = [view for view in views if view.task.title.casefold() == normalized]
+        else:
+            matches = []
+
+        if not task_id and not requested_title:
+            return self._task_completion_clarification(
+                command,
+                field="task",
+                question="Which task should I complete?",
+                reason="A task title or ID is required before Aria can prepare a preview.",
+            )
+        if not matches:
+            return self._task_completion_clarification(
+                command,
+                field="task",
+                question="I could not find that task. Which task should I complete?",
+                reason="Task completion only targets an exact title or task ID in this profile.",
+            )
+        if len(matches) > 1:
+            return self._task_completion_clarification(
+                command,
+                field="task_id",
+                question="More than one task has that title. Which task ID should I complete?",
+                reason="Aria will not guess between duplicate task titles.",
+                options=tuple(
+                    ClarificationOption(
+                        value=str(view.task.id),
+                        label=f"{view.task.title} (task #{view.task.id})",
+                    )
+                    for view in matches
+                ),
+            )
+
+        view = matches[0]
+        task = view.task
+        if task.is_completed:
+            return CommandResult(
+                command_name=command.command_name,
+                correlation_id=command.correlation_id,
+                status=ResultStatus.SUCCEEDED,
+                data={"task": self._task_data(view)},
+                evidence=(
+                    EvidenceReference(
+                        source_type=EvidenceSourceType.LOCAL_TASK,
+                        reference_id=str(task.id),
+                        summary=f'Local task "{task.title}" is already complete.',
+                        observed_at=self._clock.now(),
+                    ),
+                ),
+                reasoning=(
+                    ReasoningDetail(
+                        code="task_already_completed",
+                        summary="No saved change is needed for an already-completed task.",
+                    ),
+                ),
+                display_summary=f'“{task.title}” is already complete.',
+                speakable_text=f'{task.title} is already complete.',
+            )
+
+        resolved_arguments = {
+            "task_id": task.id,
+            "title": task.title,
+            "updated_at": task.updated_at.isoformat(),
+        }
+        resolved_command = command.model_copy(
+            update={
+                "intent": ProposedMutationIntent(
+                    name="tasks.complete",
+                    target=ResourceReference(
+                        resource_type="task", resource_id=str(task.id)
+                    ),
+                    arguments=resolved_arguments,
+                    reason=command.intent.reason,
+                )
+            }
+        )
+        now = self._clock.now()
+        return self._presenter.proposed_mutation(
+            resolved_command,
+            MutationPreview(
+                summary=f'Mark local task "{task.title}" complete.',
+                changes=(
+                    ProposedChange(field="is_completed", before=False, after=True),
+                ),
+                evidence=(
+                    ProposalEvidenceInput(
+                        EvidenceReference(
+                            source_type=EvidenceSourceType.LOCAL_TASK,
+                            reference_id=str(task.id),
+                            summary=f'Local task "{task.title}" is currently open.',
+                            observed_at=now,
+                        )
+                    ),
+                ),
+                reasoning=(
+                    ReasoningDetail(
+                        code="exact_task_match",
+                        summary="Aria matched the exact title or ID in the active profile.",
+                    ),
+                ),
+                warnings=(),
+                state_hash=self._state_hash("tasks.complete", resolved_arguments),
+                proposal_expires_at=now + timedelta(minutes=15),
+                confirmation_reason="Completing the task changes saved local data.",
+                display_summary=f'Ready to mark “{task.title}” complete.',
+                speakable_text=f'Ready to complete {task.title}. Please confirm.',
+            ),
+        )
+
+    def _task_completion_clarification(
+        self,
+        command: CommandEnvelope,
+        *,
+        field: str,
+        question: str,
+        reason: str,
+        options: tuple[ClarificationOption, ...] = (),
+    ) -> CommandResult:
+        return self._presenter.clarification(
+            command,
+            ClarificationRequest(
+                field=field,
+                question=question,
+                reason=reason,
+                options=options,
+            ),
+            reasoning=(
+                ReasoningDetail(
+                    code="task_match_required",
+                    summary="Aria needs one exact profile-scoped task before proposing completion.",
+                ),
+            ),
+            display_summary="I need one exact task before I can prepare that change.",
+            speakable_text=question,
         )
 
     def _list_events(self, command: CommandEnvelope) -> CommandResult:
@@ -463,10 +675,10 @@ class LocalAssistantService:
         )
 
     def _state_hash(self, action_type: str, arguments: dict) -> str:
-        if action_type == "tasks.create":
+        if action_type.startswith("tasks."):
             records = [
                 {"id": view.task.id, "updated_at": view.task.updated_at.isoformat()}
-                for view in self._tasks.list()
+                for view in self._all_task_views()
             ]
         else:
             records = [
@@ -479,6 +691,16 @@ class LocalAssistantService:
             separators=(",", ":"),
         )
         return sha256(encoded.encode()).hexdigest()
+
+    def _all_task_views(self) -> list[TaskView]:
+        views: list[TaskView] = []
+        offset = 0
+        while True:
+            page = self._tasks.list(offset=offset, limit=100)
+            views.extend(page)
+            if len(page) < 100:
+                return views
+            offset += len(page)
 
     @staticmethod
     def _event_arguments(title: str, start_date: date, time_zone: str) -> dict:
