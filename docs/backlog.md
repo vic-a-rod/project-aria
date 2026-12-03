@@ -276,7 +276,8 @@ from committed changes.
 - V1-Q06: privacy, secret, dependency, and telemetry audit
 - V1-Q07: offline, expired-token, rate-limit, AI-unavailable, partial-sync, corrupted-
   proposal, and restart-recovery tests
-- V1-Q08: complete acceptance scenario
+- V1-Q08: complete acceptance scenario — in progress, with automated API coverage for
+  local profile switching, assistant confirmation, and persistence after restart
 
 The Version 1 release gate is:
 

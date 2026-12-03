@@ -22,13 +22,13 @@ Version 1 scope is complete. It is complete when:
 - One automated acceptance flow covers profile switching, persistence, and the
   primary task/event/assistant workflow.
 
-The first three bullets are implemented. The assistant now also supports an offline
-task-list read and confirmed task-creation vertical slice, including clarification,
-evidence, deterministic reasoning, previews, state revalidation, and execution
-outcomes. Broader command handlers and the automated end-to-end acceptance flow
-remain. Profile authentication, private remote access, and comprehensive scoping of
-every Version 1 record remain outside this demo milestone; they must be completed
-before hosted multi-user use.
+The dashboard and offline assistant support this local workflow. The assistant can
+list tasks and events, create and complete tasks, and create all-day events. An
+automated API acceptance test starts with an empty database, switches profiles, and
+verifies that confirmed task completion and event creation survive an app restart.
+Broader command handlers and the full Version 1 release acceptance scenario remain in
+the backlog. Profile authentication, private remote access, and comprehensive scoping
+of every Version 1 record are required before hosted multi-user use.
 
 ## Version 1 — Local typed Aria
 

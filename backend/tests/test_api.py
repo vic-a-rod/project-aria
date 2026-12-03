@@ -143,6 +143,78 @@ def test_local_profiles_scope_tasks_and_events_without_login(client: TestClient)
     assert client.get("/api/events", headers=unknown_headers).status_code == 404
 
 
+def test_local_demo_persists_confirmed_changes_by_profile_after_restart(tmp_path) -> None:
+    settings = Settings(
+        database_url=f"sqlite:///{(tmp_path / 'local-demo.db').as_posix()}",
+        time_zone="UTC",
+        _env_file=None,
+    )
+    clock = FixedClock(datetime(2026, 11, 9, 17, 0, tzinfo=UTC))
+    task_title = "Prepare fictional demo notes"
+    event_title = "Fictional demo review"
+    messages = "/api/assistant/messages"
+    confirmations = "/api/assistant/confirmations"
+
+    with TestClient(create_app(settings, clock=clock)) as client:
+        assert client.get("/api/tasks").raise_for_status().json() == []
+        assert client.get("/api/events").raise_for_status().json() == []
+        profile = client.post("/api/profiles", json={"display_name": "Fictional Demo Tester"})
+        assert profile.status_code == 201
+        profile_id = profile.json()["id"]
+        profile_headers = {"X-Aria-Profile-ID": profile_id}
+
+        task = client.post("/api/tasks", headers=profile_headers, json={"title": task_title})
+        assert task.status_code == 201
+        task_id = task.json()["id"]
+        listed = client.post(messages, headers=profile_headers, json={"text": "show my tasks"})
+        assert [item["id"] for item in listed.raise_for_status().json()["data"]["tasks"]] == [
+            task_id
+        ]
+
+        preview = client.post(
+            messages, headers=profile_headers, json={"text": f"complete task #{task_id}"}
+        ).raise_for_status().json()
+        assert preview["status"] == "requires_confirmation"
+        assert client.post(confirmations, json=preview["confirmation"]).status_code == 409
+        pending = client.get("/api/tasks", headers=profile_headers).raise_for_status().json()
+        assert pending[0]["is_completed"] is False
+
+        confirmed = client.post(
+            confirmations, headers=profile_headers, json=preview["confirmation"]
+        ).raise_for_status().json()
+        assert confirmed["status"] == "succeeded"
+        assert confirmed["data"]["task"]["is_completed"] is True
+
+        preview = client.post(
+            messages,
+            headers=profile_headers,
+            json={"text": f"add event: {event_title} on 2026-11-12"},
+        ).raise_for_status().json()
+        assert preview["status"] == "requires_confirmation"
+        assert client.get("/api/events", headers=profile_headers).raise_for_status().json() == []
+        confirmed = client.post(
+            confirmations, headers=profile_headers, json=preview["confirmation"]
+        ).raise_for_status().json()
+        assert confirmed["status"] == "succeeded"
+        event_id = confirmed["data"]["event"]["id"]
+
+    with TestClient(create_app(settings, clock=clock)) as client:
+        profiles = client.get("/api/profiles").raise_for_status().json()
+        assert {profile["id"] for profile in profiles} == {"local-default", profile_id}
+        assert client.get("/api/tasks").raise_for_status().json() == []
+        assert client.get("/api/events").raise_for_status().json() == []
+
+        [saved_task] = client.get("/api/tasks", headers=profile_headers).raise_for_status().json()
+        assert (saved_task["id"], saved_task["title"]) == (task_id, task_title)
+        assert saved_task["is_completed"] is True
+        assert saved_task["completed_at"] == "2026-11-09T17:00:00Z"
+
+        [saved_event] = client.get("/api/events", headers=profile_headers).raise_for_status().json()
+        assert (saved_event["id"], saved_event["title"]) == (event_id, event_title)
+        assert saved_event["all_day"] is True
+        assert saved_event["start_date"] == "2026-11-12"
+
+
 def test_task_search_filters_sort_and_pagination(client: TestClient) -> None:
     fictional_tasks = [
         {
