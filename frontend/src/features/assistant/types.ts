@@ -44,6 +44,7 @@ export interface AssistantClarification {
   field: string;
   question: string;
   reason: string;
+  options: Array<{ value: string; label: string }>;
   allow_free_text: boolean;
 }
 

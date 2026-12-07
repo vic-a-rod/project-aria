@@ -228,6 +228,8 @@ h2 { margin: 0; font-size: 24px; letter-spacing: -0.03em; }
 .assistant-confirmation { margin-top: 12px; padding: 13px; border-radius: 12px; background: #edf4f1; }
 .assistant-clarification { display: grid; gap: 5px; }
 .assistant-clarification span { color: #5f6b72; font-size: 12px; }
+.assistant-clarification-options { display: grid; gap: 8px; margin: 5px 0 0; padding: 0; list-style: none; }
+.assistant-clarification-options button { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
 .assistant-proposal > p,
 .assistant-confirmation > p { margin: 6px 0 10px; color: #5f6b72; font-size: 13px; }
 .assistant-proposal dl { display: grid; gap: 8px; margin: 10px 0 0; }

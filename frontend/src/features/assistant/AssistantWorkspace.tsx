@@ -127,6 +127,27 @@ export function AssistantWorkspace() {
                   <div className="assistant-clarification">
                     <strong>{item.result.clarification.question}</strong>
                     <span>{item.result.clarification.reason}</span>
+                    {item.result.command_name === "tasks.complete" &&
+                      item.result.clarification.field === "task_id" &&
+                      item.result.clarification.options.length > 0 && (
+                        <ul className="assistant-clarification-options" role="list" aria-label="Matching tasks">
+                          {item.result.clarification.options.map(({ value, label }) => (
+                            <li key={value}>
+                              <button
+                                className="secondary"
+                                type="button"
+                                disabled={sending}
+                                onClick={() => {
+                                  setText(`complete task #${value}`);
+                                  inputRef.current?.focus();
+                                }}
+                              >
+                                {label}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                   </div>
                 )}
 

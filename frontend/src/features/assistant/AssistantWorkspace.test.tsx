@@ -115,6 +115,7 @@ describe("AssistantWorkspace", () => {
         field: "title",
         question: "What should the task be called?",
         reason: "A task title is required.",
+        options: [],
         allow_free_text: true,
       },
       display_summary: "I need a task title before I can prepare that change.",
@@ -124,7 +125,48 @@ describe("AssistantWorkspace", () => {
     await user.type(screen.getByLabelText("Ask Aria"), "add a task{Enter}");
 
     expect(await screen.findByText("What should the task be called?")).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Matching tasks" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Confirm and save" })).not.toBeInTheDocument();
+    expect(mockedApi.confirm).not.toHaveBeenCalled();
+  });
+
+  it("lets the user draft an exact completion command from matching tasks", async () => {
+    const user = userEvent.setup();
+    mockedApi.send
+      .mockResolvedValueOnce({
+        ...preview,
+        command_name: "tasks.complete",
+        status: "needs_clarification",
+        proposals: [],
+        confirmation: null,
+        clarification: {
+          field: "task_id",
+          question: "More than one task has that title. Which task ID should I complete?",
+          reason: "Aria found two matching tasks.",
+          options: [
+            { value: "7", label: "Review fictional brief (task #7)" },
+            { value: "12", label: "Review fictional brief (task #12)" },
+          ],
+          allow_free_text: true,
+        },
+      })
+      .mockResolvedValueOnce({ ...preview, command_name: "tasks.complete" });
+
+    render(<AssistantWorkspace />);
+    const input = screen.getByRole("textbox", { name: "Ask Aria" });
+    await user.type(input, "complete task: Review fictional brief{Enter}");
+
+    const choices = within(await screen.findByRole("list", { name: "Matching tasks" }));
+    expect(choices.getByRole("button", { name: /task #7/ })).toBeInTheDocument();
+    await user.click(choices.getByRole("button", { name: /task #12/ }));
+
+    expect(input).toHaveValue("complete task #12");
+    expect(input).toHaveFocus();
+    expect(mockedApi.send).toHaveBeenCalledOnce();
+    await user.keyboard("{Enter}");
+
+    expect(mockedApi.send).toHaveBeenLastCalledWith("complete task #12");
+    expect(await screen.findByRole("button", { name: "Confirm and save" })).toBeInTheDocument();
     expect(mockedApi.confirm).not.toHaveBeenCalled();
   });
 });
