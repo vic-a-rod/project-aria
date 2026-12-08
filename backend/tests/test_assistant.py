@@ -339,6 +339,41 @@ def test_event_confirmation_creates_once_in_active_profile(tmp_path) -> None:
         engine.dispose()
 
 
+@pytest.mark.parametrize(
+    ("text", "title", "start", "end"),
+    [
+        (
+            "add an event for 12/21 called fictional winter workshop "
+            "and have it block the entire day",
+            "fictional winter workshop",
+            "2026-12-21",
+            "2026-12-22",
+        ),
+        ("add event: Fictional review on 1/2", "Fictional review", "2027-01-02", "2027-01-03"),
+        ("add event for 2/29 called Leap day", "Leap day", "2028-02-29", "2028-03-01"),
+    ],
+)
+def test_event_preview_parses_short_dates_and_whole_day_requests(
+    tmp_path, text: str, title: str, start: str, end: str
+) -> None:
+    engine = create_database_engine(f"sqlite:///{tmp_path / 'event-dates.db'}")
+    upgrade_database(engine)
+    sessions = create_session_factory(engine)
+    try:
+        with sessions() as session:
+            result = service_for(session).submit(AssistantRequest(text, "local-default"))
+            assert result.status == ResultStatus.REQUIRES_CONFIRMATION
+            arguments = result.proposals[0].arguments
+            assert arguments["title"] == title
+            assert arguments["start_date"] == start
+            assert arguments["end_date"] == end
+            assert arguments["all_day"] is True
+            assert arguments["blocks_time"] is True
+            assert SqlAlchemyEventRepository(session, "local-default").list() == []
+    finally:
+        engine.dispose()
+
+
 def test_task_completion_preview_requires_one_exact_profile_match(tmp_path) -> None:
     engine = create_database_engine(
         f"sqlite:///{(tmp_path / 'assistant-complete-preview.db').as_posix()}"

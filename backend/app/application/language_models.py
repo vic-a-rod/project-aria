@@ -57,6 +57,7 @@ class LanguageModelRequest:
     allowed_command_names: tuple[str, ...]
     context: tuple[LanguageModelContextItem, ...] = ()
     max_output_characters: int = 4_000
+    response_schema: dict | None = None
 
     def __post_init__(self) -> None:
         if not self.system_instruction.strip() or not self.user_text.strip():

@@ -51,6 +51,44 @@ $nodePath = (Get-Command "node.exe" -ErrorAction Stop).Source
 
 New-Item -ItemType Directory -Path $runtimeRoot -Force | Out-Null
 $runtime = [ordered]@{}
+if (Test-Path -LiteralPath $runtimeFile) {
+    $previous = Get-Content -LiteralPath $runtimeFile -Raw | ConvertFrom-Json
+    foreach ($property in @("frontendPid", "backendPid", "modelPid")) {
+        if ($previous.$property) {
+            $runtime[$property] = $previous.$property
+        }
+    }
+}
+
+$modelRoot = Join-Path $runtimeRoot "model"
+$modelFile = "qwen3-4b.gguf"
+if (-not (Test-Path -LiteralPath (Join-Path $modelRoot $modelFile) -PathType Leaf)) {
+    $modelFile = "qwen.gguf"
+}
+$modelPath = Join-Path $modelRoot $modelFile
+if (-not $env:ARIA_LOCAL_MODEL -and (Test-Path -LiteralPath $modelPath -PathType Leaf)) {
+    $server = Get-ChildItem -LiteralPath (Join-Path $modelRoot "runtime") `
+        -Filter "llama-server.exe" -Recurse -File | Select-Object -First 1
+    if ($server) {
+        $port = 8086
+        $runningModel = if ($runtime.modelPid) {
+            Get-Process -Id $runtime.modelPid -ErrorAction SilentlyContinue |
+                Where-Object ProcessName -eq "llama-server"
+        }
+        if (-not $runningModel -and -not (Test-AriaEndpoint -Uri "http://127.0.0.1:$port/health")) {
+            $modelProcess = Start-Process `
+                -FilePath $server.FullName `
+                -ArgumentList @("--model", $modelFile, "--alias", "aria-demo", "--host",
+                    "127.0.0.1", "--port", $port, "--ctx-size", "2048", "--parallel", "1") `
+                -WorkingDirectory $modelRoot `
+                -WindowStyle Hidden `
+                -PassThru
+            $runtime.modelPid = $modelProcess.Id
+        }
+        $env:ARIA_LOCAL_MODEL = "aria-demo"
+        $env:ARIA_LOCAL_MODEL_PORT = "$port"
+    }
+}
 
 if (-not (Test-AriaEndpoint -Uri $apiUrl)) {
     $backendProcess = Start-Process `
@@ -65,7 +103,7 @@ if (-not (Test-AriaEndpoint -Uri $apiUrl)) {
 if (-not (Test-AriaEndpoint -Uri $dashboardUrl)) {
     $frontendProcess = Start-Process `
         -FilePath $nodePath `
-        -ArgumentList @($vitePath, "--host", "localhost", "--port", "5173", "--strictPort") `
+        -ArgumentList @("node_modules/vite/bin/vite.js", "--host", "localhost", "--port", "5173", "--strictPort") `
         -WorkingDirectory $frontendRoot `
         -WindowStyle Hidden `
         -PassThru

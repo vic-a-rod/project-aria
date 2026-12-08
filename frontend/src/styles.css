@@ -232,10 +232,26 @@ h2 { margin: 0; font-size: 24px; letter-spacing: -0.03em; }
 .assistant-clarification-options button { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
 .assistant-proposal > p,
 .assistant-confirmation > p { margin: 6px 0 10px; color: #5f6b72; font-size: 13px; }
-.assistant-proposal dl { display: grid; gap: 8px; margin: 10px 0 0; }
-.assistant-proposal dl div { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 10px; }
-.assistant-proposal dt { color: #71807b; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+.assistant-proposal-change { margin-top: 12px; font-size: 13px; }
+.assistant-proposal dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; margin: 6px 0 0; }
+.assistant-proposal dt { color: #5f6b72; font-size: 12px; font-weight: 700; }
 .assistant-proposal dd { overflow-wrap: anywhere; margin: 0; white-space: pre-wrap; font-size: 12px; }
+.assistant-proposal .assistant-proposal-fields {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+.assistant-proposal-fields > div {
+  display: grid;
+  grid-template-columns: minmax(0, 7.75rem) minmax(0, 1fr);
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid #dce6e1;
+}
+.assistant-proposal-fields dd { color: #18372e; font-size: 13px; }
+.assistant-proposal-fields > div:first-child dd { font-weight: 700; }
+.assistant-warnings { margin: 12px 0 0; padding: 10px 14px 10px 32px; border-radius: 12px; color: #614300; background: #fff3d4; font-size: 13px; overflow-wrap: anywhere; }
+.assistant-warnings li + li { margin-top: 6px; }
+.assistant-warnings strong { text-transform: capitalize; }
 .assistant-confirmation .primary { width: auto; }
 .assistant-details { margin-top: 14px; }
 .assistant-details p { color: #5f6b72; }
@@ -382,6 +398,12 @@ details p { margin: 6px 0; }
 .danger-text { color: #8d3831; }
 
 .add-panel form { display: grid; gap: 15px; margin-top: 22px; }
+.event-form { container-type: inline-size; }
+.event-form .dialog-fields { grid-template-columns: minmax(0, 1fr); }
+.event-form .form-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@container (max-width: 440px) {
+  .event-form .form-row { grid-template-columns: minmax(0, 1fr); }
+}
 .event-form .primary { margin-top: 2px; }
 .field-hint { color: #71807b; font-weight: 500; }
 label {

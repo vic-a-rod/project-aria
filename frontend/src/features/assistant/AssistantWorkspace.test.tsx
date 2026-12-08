@@ -43,7 +43,13 @@ const preview: AssistantResult = {
         {
           field: "task",
           before: null,
-          after: { title: "Review fictional brief", estimated_minutes: 30 },
+          after: {
+            title: "Review fictional brief",
+            due_date: "2026-12-08",
+            estimated_minutes: 30,
+            category: "Personal",
+            recurrence_time_zone: null,
+          },
         },
       ],
     },
@@ -90,6 +96,11 @@ describe("AssistantWorkspace", () => {
     const proposal = await screen.findByText("Proposed change");
     const result = proposal.closest<HTMLElement>(".assistant-result");
     expect(result).not.toBeNull();
+    expect(within(result!).getByText("Review fictional brief")).toBeInTheDocument();
+    expect(within(result!).getByText("Dec 8, 2026")).toBeInTheDocument();
+    expect(within(result!).getByText("30 min")).toBeInTheDocument();
+    expect(within(result!).queryByText(/recurrence_time_zone/)).not.toBeInTheDocument();
+    expect(within(result!).queryByText("Before")).not.toBeInTheDocument();
     expect(within(result!).getByText(/changes saved local data/i)).toBeInTheDocument();
     expect(onDataChanged).not.toHaveBeenCalled();
 
@@ -102,6 +113,34 @@ describe("AssistantWorkspace", () => {
       "tasks.create",
     );
     window.removeEventListener(ASSISTANT_DATA_CHANGED_EVENT, onDataChanged);
+  });
+
+  it("shows an all-day event on the day it occupies with its availability", async () => {
+    const user = userEvent.setup();
+    mockedApi.send.mockResolvedValue({
+      ...preview,
+      command_name: "events.create",
+      proposals: [{
+        ...preview.proposals[0],
+        action: "events.create",
+        changes: [{
+          field: "event",
+          before: null,
+          after: {
+            title: "Fictional planning day",
+            start_date: "2026-12-25",
+            end_date: "2026-12-26",
+            all_day: true,
+            blocks_time: true,
+          },
+        }],
+      }],
+    });
+    render(<AssistantWorkspace />);
+    await user.type(screen.getByLabelText("Ask Aria"), "add a fictional planning day{Enter}");
+    expect(await screen.findByText("Dec 25, 2026 · All day")).toBeInTheDocument();
+    expect(screen.getByText("Busy · blocks time")).toBeInTheDocument();
+    expect(screen.queryByText(/Dec 26/)).not.toBeInTheDocument();
   });
 
   it("renders clarification without a confirmation action", async () => {
@@ -127,6 +166,32 @@ describe("AssistantWorkspace", () => {
     expect(await screen.findByText("What should the task be called?")).toBeInTheDocument();
     expect(screen.queryByRole("list", { name: "Matching tasks" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Confirm and save" })).not.toBeInTheDocument();
+    expect(mockedApi.confirm).not.toHaveBeenCalled();
+  });
+
+  it("shows warnings and both values of a proposed update before confirmation", async () => {
+    const user = userEvent.setup();
+    mockedApi.send.mockResolvedValue({
+      ...preview,
+      command_name: "tasks.complete",
+      warnings: [
+        { code: "fictional_warning", severity: "warning", message: "Review the completion date." },
+      ],
+      proposals: [{
+        ...preview.proposals[0],
+        action: "tasks.complete",
+        changes: [{ field: "is_completed", before: false, after: true }],
+      }],
+    });
+
+    render(<AssistantWorkspace />);
+    await user.type(screen.getByLabelText("Ask Aria"), "complete task #7{Enter}");
+
+    const warnings = await screen.findByRole("list", { name: "Result warnings" });
+    expect(within(warnings).getByText("Review the completion date.")).toBeInTheDocument();
+    expect(screen.getByText("Before").nextElementSibling).toHaveTextContent("false");
+    expect(screen.getByText("After").nextElementSibling).toHaveTextContent("true");
+    expect(screen.getByRole("button", { name: "Confirm and save" })).toBeEnabled();
     expect(mockedApi.confirm).not.toHaveBeenCalled();
   });
 

@@ -11,7 +11,7 @@ if (-not (Test-Path -LiteralPath $runtimeFile)) {
 }
 
 $runtime = Get-Content -LiteralPath $runtimeFile -Raw | ConvertFrom-Json
-foreach ($property in @("frontendPid", "backendPid")) {
+foreach ($property in @("frontendPid", "backendPid", "modelPid")) {
     $processId = $runtime.$property
     if ($processId) {
         Stop-Process -Id $processId -ErrorAction SilentlyContinue

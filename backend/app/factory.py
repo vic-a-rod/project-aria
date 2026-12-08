@@ -35,7 +35,10 @@ from app.infrastructure.dependencies import (
     create_synchronization_service_dependency,
     create_task_service_dependency,
 )
-from app.infrastructure.language_model import DisabledLanguageModelAdapter
+from app.infrastructure.language_model import (
+    DisabledLanguageModelAdapter,
+    LlamaCppLanguageModelAdapter,
+)
 from app.infrastructure.migrations_runner import upgrade_database
 
 
@@ -51,9 +54,14 @@ def create_app(
     database_engine = engine or create_database_engine(settings.database_url)
     sessions = session_factory or create_session_factory(database_engine)
     application_clock = clock or SystemClock(ZoneInfo(settings.time_zone))
-    model_gateway = LanguageModelGateway(
-        language_model or DisabledLanguageModelAdapter()
-    )
+    local_model = settings.local_model.strip()
+    if language_model is None:
+        language_model = (
+            LlamaCppLanguageModelAdapter(local_model, settings.local_model_port)
+            if local_model
+            else DisabledLanguageModelAdapter()
+        )
+    model_gateway = LanguageModelGateway(language_model)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -94,6 +102,7 @@ def create_app(
         create_assistant_service_dependency,
         sessions,
         application_clock,
+        model_gateway,
     )
     app.include_router(create_assistant_router(assistant_service_dependency))
     event_service_dependency = partial(

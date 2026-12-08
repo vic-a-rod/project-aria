@@ -144,6 +144,7 @@ def test_model_request_has_no_execution_database_or_credential_capability() -> N
         "allowed_command_names",
         "context",
         "max_output_characters",
+        "response_schema",
     }
 
 

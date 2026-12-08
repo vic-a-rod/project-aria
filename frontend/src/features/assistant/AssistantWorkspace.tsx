@@ -5,6 +5,7 @@ import {
   PROFILE_CHANGED_EVENT,
 } from "../../lib/api";
 import { assistantApi } from "./api";
+import { ProposalReview } from "./ProposalReview";
 import type { AssistantResult } from "./types";
 
 interface ConversationItem {
@@ -17,12 +18,6 @@ interface ConversationItem {
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError && error.detail) return error.detail;
   return "Aria could not process that request. The local API may be unavailable.";
-}
-
-function formatValue(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "Not set";
-  if (typeof value === "object") return JSON.stringify(value, null, 2);
-  return String(value);
 }
 
 export function AssistantWorkspace() {
@@ -123,6 +118,16 @@ export function AssistantWorkspace() {
                 </div>
                 <p>{item.result.display_summary}</p>
 
+                {item.result.warnings.length > 0 && (
+                  <ul className="assistant-warnings" aria-label="Result warnings">
+                    {item.result.warnings.map(({ code, message, severity }, index) => (
+                      <li key={`${code}-${index}`}>
+                        <strong>{severity}</strong> {message}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
                 {item.result.clarification && (
                   <div className="assistant-clarification">
                     <strong>{item.result.clarification.question}</strong>
@@ -152,18 +157,7 @@ export function AssistantWorkspace() {
                 )}
 
                 {item.result.proposals.map((proposal) => (
-                  <div className="assistant-proposal" key={proposal.proposal_id}>
-                    <strong>Proposed change</strong>
-                    <p>{proposal.summary}</p>
-                    <dl>
-                      {proposal.changes.map((change) => (
-                        <div key={change.field}>
-                          <dt>{change.field}</dt>
-                          <dd>{formatValue(change.after)}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  </div>
+                  <ProposalReview key={proposal.proposal_id} proposal={proposal} />
                 ))}
 
                 {item.result.confirmation && (

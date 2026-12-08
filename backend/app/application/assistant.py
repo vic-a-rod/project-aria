@@ -1,9 +1,11 @@
 import json
 import re
+from calendar import isleap
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from hashlib import sha256
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.application.actions import ActionService
 from app.application.authorization import AuthorizationContext
@@ -32,9 +34,22 @@ from app.application.contracts import (
 )
 from app.application.dispatcher import CommandDispatcher
 from app.application.events import EventService
+from app.application.intent_extraction import (
+    EventDraft,
+    ListDraft,
+    TaskDraft,
+    UnsupportedDraft,
+    extract_assistant_intent,
+)
+from app.application.language_models import (
+    LanguageModelError,
+    LanguageModelGateway,
+    LanguageModelProviderKind,
+    LanguageModelUnavailableError,
+)
 from app.application.tasks import TaskNotFoundError, TaskService, TaskView
 from app.domain.actions import ExecutionStatus
-from app.domain.events import Event, EventKind, EventSource, NewEvent
+from app.domain.events import Event, EventKind, EventSource, NewEvent, validate_event
 from app.domain.tasks import NewTask
 
 
@@ -65,7 +80,7 @@ class AssistantConfirmation:
 
 
 class LocalAssistantService:
-    """Small offline command surface for the active local demo milestone."""
+    """Local demo commands with optional model-assisted interpretation."""
 
     _LIST_PATTERN = re.compile(
         r"^(?:show|list|view)(?:\s+me)?(?:\s+all)?\s+(?:my\s+)?tasks[.!?\s]*$",
@@ -95,8 +110,16 @@ class LocalAssistantService:
         r"^(?:show|list|view)(?:\s+me)?(?:\s+all)?\s+(?:my\s+)?events[.!?\s]*$",
         re.IGNORECASE,
     )
+    _EVENT_PREFIX = r"^(?:add|create)(?:\s+me)?\s+(?:an?\s+)?event(?:\s*:\s*|\s+)"
+    _EVENT_DATE = r"(?P<date>\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2})"
+    _EVENT_SUFFIX = r"(?:\s+and\s+(?:have it\s+)?block\s+(?:the\s+)?(?:entire|whole) day)?[.!?\s]*$"
     _CREATE_EVENT_PATTERN = re.compile(
-        r"^(?:add|create)(?:\s+me)?\s+(?:an?\s+)?event(?:\s*:\s*|\s+)(.+?)\s+on\s+(\d{4}-\d{2}-\d{2})[.!?\s]*$",
+        _EVENT_PREFIX + r"(?P<title>.+?)\s+on\s+" + _EVENT_DATE + _EVENT_SUFFIX,
+        re.IGNORECASE,
+    )
+    _DATE_FIRST_EVENT_PATTERN = re.compile(
+        _EVENT_PREFIX + r"(?:on|for)\s+" + _EVENT_DATE + r"\s+called\s+(?P<title>.+?)"
+        + _EVENT_SUFFIX,
         re.IGNORECASE,
     )
     _INCOMPLETE_CREATE_EVENT_PATTERN = re.compile(
@@ -110,12 +133,18 @@ class LocalAssistantService:
         events: EventService,
         actions: ActionService,
         clock: Clock,
+        model: LanguageModelGateway | None = None,
     ) -> None:
         self._tasks = tasks
         self._events = events
         self._actions = actions
         self._clock = clock
         self._presenter = CommandResultPresenter(actions)
+        self._local_model = (
+            model
+            if model is not None and model.descriptor.kind == LanguageModelProviderKind.LOCAL
+            else None
+        )
 
     def submit(self, request: AssistantRequest) -> CommandResult:
         text = " ".join(request.text.strip().split())
@@ -193,7 +222,8 @@ class LocalAssistantService:
                     observed_at=self._clock.now(),
                 )
                 execution_summary = f'Event "{created_event.title}" was created locally.'
-                display_summary = f'Created “{created_event.title}” on {created_event.start_date}.'
+                start = arguments["start_date"] or arguments["start_at"]
+                display_summary = f'Created “{created_event.title}” on {start}.'
                 speakable_text = f'Created {created_event.title}.'
         except (TaskNotFoundError, TypeError, ValueError) as error:
             self._actions.record_execution(
@@ -283,19 +313,57 @@ class LocalAssistantService:
                 **common,
             )
 
-        event_match = self._CREATE_EVENT_PATTERN.fullmatch(text)
+        if self._local_model is not None:
+            try:
+                draft = extract_assistant_intent(self._local_model, text, common["correlation_id"])
+            except LanguageModelUnavailableError:
+                # Keep the documented offline commands usable when the model service stops.
+                draft = None
+            except (LanguageModelError, ValueError) as error:
+                raise AssistantRequestError(
+                    "The local model could not extract valid task or event fields. "
+                    "Try one request with the title and any dates or times stated explicitly."
+                ) from error
+            if isinstance(draft, UnsupportedDraft):
+                raise AssistantRequestError(
+                    "Ask Aria to create one task or event, or to list all tasks or events."
+                )
+            if isinstance(draft, ListDraft):
+                name = "tasks.list" if draft.type == "list_tasks" else "events.list"
+                return CommandEnvelope(intent=ReadIntent(name=name), **common)
+            if isinstance(draft, (TaskDraft, EventDraft)):
+                name = "tasks.create" if isinstance(draft, TaskDraft) else "events.create"
+                return CommandEnvelope(
+                    intent=ProposedMutationIntent(
+                        name=name,
+                        arguments=self._creation_arguments(draft, request.time_zone),
+                        reason="The user asked Aria to create a local record.",
+                    ),
+                    idempotency_key=str(uuid4()),
+                    **common,
+                )
+
+        event_match = (
+            self._DATE_FIRST_EVENT_PATTERN.fullmatch(text)
+            or self._CREATE_EVENT_PATTERN.fullmatch(text)
+        )
         if event_match:
-            title = event_match.group(1).strip(" .")
+            title = event_match.group("title").strip(" .")
             if len(title) > 200:
                 raise AssistantRequestError("event titles cannot exceed 200 characters")
             try:
-                event_date = date.fromisoformat(event_match.group(2))
-            except ValueError as error:
-                raise AssistantRequestError("event dates must use YYYY-MM-DD") from error
+                event_date = self._parse_event_date(event_match.group("date"), request.time_zone)
+                arguments = self._event_arguments(title, event_date, request.time_zone)
+            except (ValueError, OverflowError) as error:
+                raise AssistantRequestError(
+                    "Use a valid event date in MM/DD or YYYY-MM-DD."
+                ) from error
+            except ZoneInfoNotFoundError as error:
+                raise AssistantRequestError("Use a valid IANA time zone for the event.") from error
             return CommandEnvelope(
                 intent=ProposedMutationIntent(
                     name="events.create",
-                    arguments=self._event_arguments(title, event_date, request.time_zone),
+                    arguments=arguments,
                     reason="The user asked Aria to create a local all-day event.",
                 ),
                 idempotency_key=str(uuid4()),
@@ -340,11 +408,71 @@ class LocalAssistantService:
                 **common,
             )
 
-        raise AssistantRequestError(
+        examples = (
             'Try “show my tasks”, “show my events”, “add task: Review the fictional brief”, '
             '“complete task: Review the fictional brief”, or '
             '“add event: Fictional planning session on 2026-12-05”.'
         )
+        if self._local_model is not None:
+            raise AssistantRequestError(f"The local model is unavailable. {examples}")
+        raise AssistantRequestError(examples)
+
+    def _creation_arguments(self, draft: TaskDraft | EventDraft, time_zone: str) -> dict:
+        if draft.title is None:
+            return {}
+        try:
+            if isinstance(draft, TaskDraft):
+                arguments = self._task_arguments(draft.title)
+                arguments.update(draft.model_dump(exclude={"type", "due_date"}, exclude_none=True))
+                if draft.due_date:
+                    arguments["due_date"] = self._parse_event_date(
+                        draft.due_date, time_zone
+                    ).isoformat()
+                return arguments
+
+            if not draft.date:
+                return {"title": draft.title}
+            day = self._parse_event_date(draft.date, time_zone)
+            arguments = self._event_arguments(draft.title, day, time_zone)
+            if draft.all_day is True and (draft.start_time or draft.end_time):
+                raise ValueError("An all-day event cannot have start or end times.")
+            if draft.all_day is False or draft.start_time or draft.end_time:
+                if not draft.start_time or not draft.end_time:
+                    missing = "start_time" if not draft.start_time else "end_time"
+                    return {"title": draft.title, "start_date": day.isoformat(), "missing": missing}
+                end_day = (
+                    self._parse_event_date(draft.end_date, time_zone) if draft.end_date else day
+                )
+                zone = ZoneInfo(time_zone)
+                arguments.update(
+                    all_day=False,
+                    start_date=None,
+                    end_date=None,
+                    start_at=self._event_timestamp(day, draft.start_time, zone),
+                    end_at=self._event_timestamp(end_day, draft.end_time, zone),
+                )
+            elif draft.end_date:
+                raise ValueError("Please specify one date for an all-day event.")
+
+            arguments.update(draft.model_dump(
+                include={"description", "location", "is_fixed", "blocks_time"}, exclude_none=True
+            ))
+            if draft.event_kind:
+                arguments["kind"] = draft.event_kind
+            validate_event(self._new_event(arguments))
+            return arguments
+        except (ValueError, OverflowError, ZoneInfoNotFoundError) as error:
+            raise AssistantRequestError(
+                "Aria could not validate the date or time. Use MM/DD or YYYY-MM-DD "
+                "and give an end time after the start time for timed events."
+            ) from error
+
+    @staticmethod
+    def _event_timestamp(day: date, value: str, zone: ZoneInfo) -> str:
+        start = datetime.combine(day, time.fromisoformat(value), tzinfo=zone)
+        if start.utcoffset() != start.replace(fold=1).utcoffset():
+            raise ValueError("The event time is ambiguous or does not exist in this time zone.")
+        return start.isoformat()
 
     def _list_tasks(self, command: CommandEnvelope) -> CommandResult:
         views = self._tasks.list()
@@ -618,11 +746,18 @@ class LocalAssistantService:
                 question="What should the event be called?",
                 reason="An event title is required before Aria can prepare a preview.",
             )
-        elif not arguments.get("start_date"):
+        elif arguments.get("missing") in {"start_time", "end_time"}:
+            field = arguments["missing"]
+            clarification = ClarificationRequest(
+                field=field,
+                question=f"What is the event's {field.replace('_', ' ')}?",
+                reason="A timed event requires both a start and an end time.",
+            )
+        elif not arguments.get("start_date") and not arguments.get("start_at"):
             clarification = ClarificationRequest(
                 field="start_date",
-                question="What date is the event? Please use YYYY-MM-DD.",
-                reason="A date is required before Aria can prepare an all-day event preview.",
+                question="What date is the event? Use MM/DD or YYYY-MM-DD.",
+                reason="A date is required before Aria can prepare an event preview.",
             )
         else:
             clarification = None
@@ -641,12 +776,13 @@ class LocalAssistantService:
             )
 
         now = self._clock.now()
+        start = arguments["start_date"] or arguments["start_at"]
+        event_type = "an all-day" if arguments["all_day"] else "a timed"
         return self._presenter.proposed_mutation(
             command,
             MutationPreview(
                 summary=(
-                    f'Create an all-day local event named "{title}" '
-                    f'on {arguments["start_date"]}.'
+                    f'Create {event_type} local event named "{title}" on {start}.'
                 ),
                 changes=(ProposedChange(field="event", before=None, after=arguments),),
                 evidence=(
@@ -662,14 +798,14 @@ class LocalAssistantService:
                 reasoning=(
                     ReasoningDetail(
                         code="explicit_event_creation_request",
-                        summary="Aria mapped the explicit request to an all-day event preview.",
+                        summary="Aria validated the event details for this preview.",
                     ),
                 ),
                 warnings=(),
                 state_hash=self._state_hash("events.create", arguments),
                 proposal_expires_at=now + timedelta(minutes=15),
                 confirmation_reason="Creating the event changes saved local data.",
-                display_summary=f'Ready to create “{title}” on {arguments["start_date"]}.',
+                display_summary=f'Ready to create “{title}” on {start}.',
                 speakable_text=f'Ready to create {title}. Please confirm.',
             ),
         )
@@ -702,6 +838,23 @@ class LocalAssistantService:
                 return views
             offset += len(page)
 
+    def _parse_event_date(self, value: str, time_zone: str) -> date:
+        value = value.casefold()
+        if "/" not in value and value not in {"today", "tomorrow"}:
+            return date.fromisoformat(value)
+
+        today = self._clock.now().astimezone(ZoneInfo(time_zone)).date()
+        if value in {"today", "tomorrow"}:
+            return today + timedelta(days=value == "tomorrow")
+        month, day = map(int, value.split("/"))
+        # Validate month and day using a leap year so February 29 is accepted.
+        date(2000, month, day)
+        year = today.year + ((month, day) < (today.month, today.day))
+        if (month, day) == (2, 29):
+            while not isleap(year):
+                year += 1
+        return date(year, month, day)
+
     @staticmethod
     def _event_arguments(title: str, start_date: date, time_zone: str) -> dict:
         return {
@@ -726,15 +879,17 @@ class LocalAssistantService:
 
     @staticmethod
     def _new_event(arguments: dict) -> NewEvent:
+        start_at, end_at = arguments.get("start_at"), arguments.get("end_at")
+        start_date, end_date = arguments.get("start_date"), arguments.get("end_date")
         return NewEvent(
             title=str(arguments["title"]),
             description=str(arguments.get("description", "")),
             kind=EventKind(str(arguments.get("kind", EventKind.EVENT.value))),
             all_day=bool(arguments.get("all_day", True)),
-            start_at=None,
-            end_at=None,
-            start_date=date.fromisoformat(str(arguments["start_date"])),
-            end_date=date.fromisoformat(str(arguments["end_date"])),
+            start_at=datetime.fromisoformat(start_at) if start_at else None,
+            end_at=datetime.fromisoformat(end_at) if end_at else None,
+            start_date=date.fromisoformat(start_date) if start_date else None,
+            end_date=date.fromisoformat(end_date) if end_date else None,
             time_zone=str(arguments["time_zone"]),
             is_fixed=bool(arguments.get("is_fixed", True)),
             blocks_time=bool(arguments.get("blocks_time", True)),
@@ -767,6 +922,7 @@ class LocalAssistantService:
 
     @staticmethod
     def _new_task(arguments: dict) -> NewTask:
+        due_date = arguments.get("due_date")
         return NewTask(
             title=str(arguments["title"]),
             description=str(arguments.get("description", "")),
@@ -774,7 +930,7 @@ class LocalAssistantService:
             project=arguments.get("project"),
             tags=tuple(arguments.get("tags", ())),
             start_date=None,
-            due_date=None,
+            due_date=date.fromisoformat(due_date) if due_date else None,
             estimated_minutes=int(arguments.get("estimated_minutes", 30)),
             importance=int(arguments.get("importance", 3)),
             is_completed=bool(arguments.get("is_completed", False)),

@@ -246,7 +246,8 @@ source indicators, and stable dashboard summaries.
 
 Status: in progress — offline task read/create/complete and all-day event read/create
 slices complete; duplicate task choices appear in the conversation, and confirmed
-mutations refresh the dashboard
+mutations refresh the dashboard. An optional local model interprets paraphrased
+list requests and extracts task and event details for validated creation previews.
 
 Display conversation, structured results, evidence, explanations, proposals,
 clarifications, confirmations, and execution outcomes.
@@ -257,6 +258,9 @@ Add connection, scopes, sync status, disconnect/revoke, provider selection, priv
 and retention controls.
 
 ### V1-U07 — Local-first onboarding, accessibility, and Windows packaging
+
+Status: in progress — the Cloud demo launcher reuses a fixed SQLite database
+across restarts and documents how to move it to a replacement workspace.
 
 Explain data location and empty-by-default behavior; meet the documented accessibility
 baseline; provide startup, export/backup/restore, safe reset, and privacy-preserving

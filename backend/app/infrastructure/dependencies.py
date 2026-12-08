@@ -8,6 +8,7 @@ from app.application.applications import ApplicationService
 from app.application.assistant import LocalAssistantService
 from app.application.clock import Clock
 from app.application.events import EventService
+from app.application.language_models import LanguageModelGateway
 from app.application.preferences import PreferenceService
 from app.application.profiles import ProfileService
 from app.application.synchronization import SynchronizationService
@@ -49,6 +50,7 @@ def create_action_service_dependency(
 def create_assistant_service_dependency(
     session_factory: SessionFactory,
     clock: Clock,
+    model: LanguageModelGateway,
     profile_id: Annotated[str, Header(alias="X-Aria-Profile-ID")] = "local-default",
 ) -> Generator[LocalAssistantService, None, None]:
     with session_factory() as session:
@@ -61,6 +63,7 @@ def create_assistant_service_dependency(
             EventService(SqlAlchemyEventRepository(session, profile_id), clock),
             ActionService(SqlAlchemyActionRepository(session), clock),
             clock,
+            model,
         )
 
 

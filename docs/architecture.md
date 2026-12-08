@@ -42,6 +42,15 @@ server-grade user isolation.
 
 ## Local demo assistant
 
+With a local model enabled, Aria interprets paraphrased list and creation requests
+through a JSON-schema-constrained model call. A creation result is a typed task
+or event draft. If the text mentions a task detail missing from that draft, Aria
+can request those fields in a focused second call. The model receives the request
+text and the allowed field schema.
+Aria checks extracted dates, times, and event locations against the original request,
+resolves dates in the request time zone, and applies defaults. Valid drafts use the
+same proposal and confirmation lifecycle as offline commands.
+
 The dashboard exposes the typed-command lifecycle through a profile-scoped assistant
 workspace. The offline vertical slice recognizes deterministic task and event list
 requests, task creation and completion, and dated all-day event creation. Reads pass
