@@ -168,6 +168,23 @@ def test_app_instances_use_isolated_database_configuration(tmp_path) -> None:
             {"title": "Review the fictional brief", "due_date": "2026-11-10",
              "estimated_minutes": 45},
         ),
+        (
+            "Schedule a task to finish the fictional coursework this weekend on Sunday. "
+            "It should take about three hours.",
+            {"type": "task", "title": "Finish the fictional coursework",
+             "category": "Personal", "estimated_minutes": 180},
+            "tasks",
+            {"title": "Finish the fictional coursework", "due_date": "2026-11-15",
+             "category": "Education", "estimated_minutes": 180},
+        ),
+        (
+            "Make a task to review fictional homework for this Sunday, category Volunteer.",
+            {"type": "task", "title": "Review fictional homework",
+             "category": "Volunteer", "due_date": "this sunday"},
+            "tasks",
+            {"title": "Review fictional homework", "due_date": "2026-11-15",
+             "category": "Volunteer"},
+        ),
     ],
 )
 def test_model_creation_fields_are_previewed_and_persist_only_after_confirmation(

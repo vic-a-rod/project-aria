@@ -35,6 +35,7 @@ from app.application.contracts import (
 from app.application.dispatcher import CommandDispatcher
 from app.application.events import EventService
 from app.application.intent_extraction import (
+    WEEKDAYS,
     EventDraft,
     ListDraft,
     TaskDraft,
@@ -553,7 +554,7 @@ class LocalAssistantService:
                 state_hash=self._state_hash("tasks.create", arguments),
                 proposal_expires_at=now + timedelta(minutes=15),
                 confirmation_reason="Creating the task changes saved local data.",
-                display_summary=f'Ready to create “{title}” with the shown defaults.',
+                display_summary=f'Ready to create “{title}”.',
                 speakable_text=f'Ready to create {title}. Please confirm.',
             ),
         )
@@ -840,12 +841,16 @@ class LocalAssistantService:
 
     def _parse_event_date(self, value: str, time_zone: str) -> date:
         value = value.casefold()
-        if "/" not in value and value not in {"today", "tomorrow"}:
+        weekday = value.removeprefix("this ").removeprefix("next ")
+        if "/" not in value and value not in {"today", "tomorrow"} and weekday not in WEEKDAYS:
             return date.fromisoformat(value)
 
         today = self._clock.now().astimezone(ZoneInfo(time_zone)).date()
         if value in {"today", "tomorrow"}:
             return today + timedelta(days=value == "tomorrow")
+        if weekday in WEEKDAYS:
+            offset = (WEEKDAYS.index(weekday) - today.weekday()) % 7
+            return today + timedelta(days=offset or (7 if value.startswith("next ") else 0))
         month, day = map(int, value.split("/"))
         # Validate month and day using a leap year so February 29 is accepted.
         date(2000, month, day)

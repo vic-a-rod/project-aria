@@ -1,6 +1,6 @@
 import json
 import re
-from calendar import month_abbr, month_name
+from calendar import day_name, month_abbr, month_name
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -14,6 +14,18 @@ from app.application.language_models import (
 )
 
 Title = Annotated[str, Field(min_length=1, max_length=200)]
+WEEKDAYS = tuple(day.lower() for day in day_name)
+_WEEKDAY = "|".join(WEEKDAYS)
+_STATED_WEEKDAY = re.compile(
+    rf"\b(?:(?:on|by|for|due)\s+(?:(this|next)\s+)?|(this|next)\s+)({_WEEKDAY})\b"
+)
+_TASK_CATEGORIES = {
+    "Personal": "",
+    "Education": r"\b(?:homework|coursework|syllabus|class assignment|school assignment)\b",
+    "Career": r"\b(?:job application|job interview|resume|cover letter|recruiter)\b",
+    "Software projects": r"\b(?:pull request|code review|software project|bug fix)\b",
+    "Appointments": r"\b(?:appointment|dentist|checkup)\b",
+}
 DateText = Annotated[str, Field(min_length=1, max_length=32)]
 WallTime = Annotated[str, Field(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")]
 
@@ -79,11 +91,14 @@ _INSTRUCTION = (
     "in the request. Omit missing fields, including missing end times, dates and locations. "
     "Never invent a duration, a due date or a placeholder such as N/A. "
     "Shared fields: title, description, is_fixed (boolean). Task fields: category, "
-    "due_date, estimated_minutes (integer), importance (integer 1–5). "
+    "due_date, estimated_minutes (integer), importance (integer 1–5). Preserve categories "
+    "named by the user. For clear context you may infer Personal, Education, Career, "
+    "Software projects, or Appointments. Homework and coursework belong to Education. "
     "Event fields: date, end_date (for timed events only), start_time, end_time, "
     "all_day (boolean), blocks_time (boolean), location, event_kind (event, appointment, "
     "or commitment). Dates: use MM/DD when no year is given, YYYY-MM-DD when a year "
-    "is given, or today/tomorrow. Never invent a year. Times: use 24-hour HH:MM. "
+    "is given, or today/tomorrow. Copy a named weekday including this/next if present. "
+    "Never invent a year. Times: use 24-hour HH:MM. "
     "If a request blocks the whole day, set all_day and blocks_time to true. "
     "For all-day events never include start_time or end_time. "
     "If the user says to leave availability open, set blocks_time to false. "
@@ -138,7 +153,8 @@ def _recover_task_fields(
             "Read the task request. Extract only the following fields if stated, "
             f"and use null for each missing value: {', '.join(fields)}. "
             "A due_date uses MM/DD for a date without a year, YYYY-MM-DD for a date "
-            "with a year, or today/tomorrow. Convert task duration to integer "
+            "with a year, today/tomorrow, or the weekday with its this/next qualifier. "
+            "Convert task duration to integer "
             "estimated_minutes. Importance is an integer from 1 to 5. Return JSON only."
         ),
         user_text=text,
@@ -165,6 +181,8 @@ def _dates_include(value: str | None, text: str) -> bool:
         return False
     value = value.casefold()
     if value in {"today", "tomorrow"}:
+        return bool(re.search(rf"\b{value}\b", text))
+    if re.fullmatch(rf"(?:(?:this|next) )?(?:{_WEEKDAY})", value):
         return bool(re.search(rf"\b{value}\b", text))
     match = re.fullmatch(r"(?:(\d{4})-)?(\d{1,2})[-/](\d{1,2})", value)
     if not match:
@@ -206,8 +224,28 @@ def _time_options(text: str) -> set[str]:
 def _ground_task_fields(draft: TaskDraft, source: str) -> None:
     if not _dates_include(draft.due_date, source):
         draft.due_date = None
-    if draft.category is not None and draft.category.casefold() not in source:
-        draft.category = None
+    if draft.due_date is None:
+        days = {
+            f"{first or second or 'this'} {weekday}"
+            for first, second, weekday in _STATED_WEEKDAY.findall(source)
+        }
+        if len(days) == 1:
+            draft.due_date = days.pop()
+    elif draft.due_date.casefold() in WEEKDAYS:
+        weekday = draft.due_date.casefold()
+        qualified = re.search(rf"\b(?:this|next) {weekday}\b", source)
+        draft.due_date = qualified.group() if qualified else f"this {weekday}"
+    category = (draft.category or "").casefold()
+    if re.search(_TASK_FIELD_CUES["category"], source):
+        if category and not re.search(rf"(?<!\w){re.escape(category)}(?!\w)", source):
+            draft.category = None
+    else:
+        inferred = [
+            name for name, cue in _TASK_CATEGORIES.items() if cue and re.search(cue, source)
+        ]
+        draft.category = inferred[0] if len(inferred) == 1 else next(
+            (name for name in _TASK_CATEGORIES if name.casefold() == category), None
+        )
     if not re.search(_TASK_FIELD_CUES["estimated_minutes"], source):
         draft.estimated_minutes = None
     if not re.search(_TASK_FIELD_CUES["importance"], source):

@@ -52,6 +52,12 @@ pytestmark = pytest.mark.skipif(
              "estimated_minutes": 60, "importance": 5},
         ),
         (
+            "Schedule a task to finish the fictional coursework this weekend on Sunday. "
+            "It should take about three hours.",
+            {"type": "task", "category": "Education", "due_date": "this sunday",
+             "estimated_minutes": 180},
+        ),
+        (
             "On 6/7, add 'Library visit' as an all-day event but leave my availability open.",
             {"type": "event", "title": "library visit", "date": "6/7",
              "all_day": True, "blocks_time": False},
