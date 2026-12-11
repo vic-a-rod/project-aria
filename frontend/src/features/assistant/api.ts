@@ -1,12 +1,13 @@
 import { request } from "../../lib/api";
-import type { AssistantConfirmation, AssistantResult } from "./types";
+import type { AssistantConfirmation, AssistantFollowUp, AssistantResult } from "./types";
 
 export const assistantApi = {
-  send(text: string): Promise<AssistantResult> {
+  send(text: string, followUp?: AssistantFollowUp): Promise<AssistantResult> {
     return request("/api/assistant/messages", {
       method: "POST",
       body: JSON.stringify({
         text,
+        follow_up: followUp,
         locale: navigator.language || "en-US",
         time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
       }),

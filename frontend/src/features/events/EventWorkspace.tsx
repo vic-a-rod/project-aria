@@ -89,7 +89,7 @@ export function EventWorkspace({ onStateChange }: EventWorkspaceProps) {
           <div className="panel-heading">
             <div>
               <p className="eyebrow">Local calendar</p>
-              <h2 id="events-title">Upcoming events</h2>
+              <h2 id="events-title">Calendar events</h2>
             </div>
             <span className="count-badge">{events.length}</span>
           </div>

@@ -89,6 +89,30 @@ describe("WeeklyAgenda", () => {
     expect(screen.queryByText("Later fictional task")).not.toBeInTheDocument();
   });
 
+  it("orders tasks by numeric priority even when scores include decimals", () => {
+    render(
+      <WeeklyAgenda
+        today="2030-01-15"
+        loading={false}
+        tasks={[
+          fictionalTask(),
+          fictionalTask({
+            id: 42,
+            title: "Higher priority fictional task",
+            priority: { score: 62.1, reasons: [] },
+          }),
+        ]}
+        events={[]}
+      />,
+    );
+
+    const day = screen.getByText("Today").closest<HTMLElement>(".agenda-day")!;
+    const titles = within(day).getAllByRole("listitem").map((item) =>
+      item.querySelector("strong")?.textContent,
+    );
+    expect(titles).toEqual(["Higher priority fictional task", "Submit fictional project outline"]);
+  });
+
   it("treats an empty week as valid unallocated time", () => {
     render(
       <WeeklyAgenda

@@ -24,6 +24,19 @@ Tests, documentation, demonstrations, and screenshots may contain fictional data
 that cannot be mistaken for or traced back to a real person. `.env.example` may list
 variable names and safe placeholder values but never working credentials.
 
+## Optional local model
+
+The model adapter is disabled by default. When enabled, only the Aria backend
+contacts Ollama at `127.0.0.1:11434`. The adapter checks that Ollama reports
+cloud features disabled and that the selected model has local weights before
+sending the current creation request. It forwards no profile identifiers,
+database records, credentials, or confirmation tokens. Pending field answers
+are resolved by Aria without calling Ollama. Aria does not log prompt or response
+bodies. Keep Ollama inference request logging disabled as well.
+
+Only validated drafts enter Aria's existing local preview store. The model
+has no access to the database, tools, or the confirmation endpoint.
+
 ## External integrations
 
 Future email and calendar integrations must use minimum necessary permissions, begin

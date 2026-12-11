@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { eventApi } from "./api";
 import { ASSISTANT_DATA_CHANGED_EVENT, PROFILE_CHANGED_EVENT } from "../../lib/api";
+import { eventStartTime } from "./eventTiming";
 import type { CalendarEvent, CalendarEventUpdate, NewCalendarEvent } from "./types";
 
-function eventAnchor(event: CalendarEvent): string {
-  return event.start_at ?? event.start_date ?? "";
-}
-
 function sortEvents(events: CalendarEvent[]): CalendarEvent[] {
-  return [...events].sort((left, right) => eventAnchor(left).localeCompare(eventAnchor(right)));
+  return [...events].sort(
+    (left, right) => eventStartTime(left) - eventStartTime(right) || left.id - right.id,
+  );
 }
 
 function messageFor(error: unknown, fallback: string): string {

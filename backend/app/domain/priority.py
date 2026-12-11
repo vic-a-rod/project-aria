@@ -1,6 +1,10 @@
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
-from enum import StrEnum
+from enum import IntEnum, StrEnum
+from math import isfinite
+
+_TASK_OVERDUE_MULTIPLIER = 4.5
+_TASK_MAX_EFFORT_MULTIPLIER = 2.5
 
 
 class ResponsibilityKind(StrEnum):
@@ -11,9 +15,27 @@ class ResponsibilityKind(StrEnum):
     FOLLOW_UP = "follow_up"
 
 
+class Importance(IntEnum):
+    OPTIONAL = 1
+    SUGGESTED = 2
+    NEEDED = 3
+    REQUIRED = 4
+    HIGHEST = 5
+
+    @property
+    def label(self) -> str:
+        return self.name.title()
+
+    @property
+    def multiplier(self) -> float:
+        return (1.0, 1.3, 1.6, 2.0, 2.5)[self.value - 1]
+
+
 class PriorityReasonCode(StrEnum):
     COMPLETED = "completed"
     IMPORTANCE = "importance"
+    DEADLINE = "deadline"
+    ESTIMATED_TIME = "estimated_time"
     OVERDUE = "overdue"
     DUE_TODAY = "due_today"
     DUE_SOON = "due_soon"
@@ -46,6 +68,9 @@ class PriorityWeights:
     application_offer: float = 15.0
     quick_win_max_minutes: int = 30
     large_effort_min_minutes: int = 240
+    task_due_today: float = 4.0
+    task_overdue: float = _TASK_OVERDUE_MULTIPLIER
+    task_effort_max: float = _TASK_MAX_EFFORT_MULTIPLIER
 
 
 @dataclass(frozen=True)
@@ -62,8 +87,9 @@ class PriorityInput:
 @dataclass(frozen=True)
 class PriorityComponent:
     code: PriorityReasonCode
-    points: float
+    points: float | None
     detail: str
+    multiplier: float | None = None
 
 
 @dataclass(frozen=True)
@@ -101,12 +127,15 @@ def calculate_responsibility_priority(
             ),
         )
 
+    if responsibility.kind is ResponsibilityKind.TASK:
+        return _task_priority(responsibility, now, configured)
+
     components = [
         PriorityComponent(
             PriorityReasonCode.IMPORTANCE,
             responsibility.importance * configured.importance_per_level,
             (
-                f"Importance {responsibility.importance}/5 contributes "
+                f"Importance {Importance(responsibility.importance).label} contributes "
                 f"{_points(responsibility.importance * configured.importance_per_level)} points."
             ),
         )
@@ -147,7 +176,7 @@ def calculate_responsibility_priority(
     if application_component is not None:
         components.append(application_component)
 
-    raw_score = round(sum(component.points for component in components), 1)
+    raw_score = round(sum(component.points or 0.0 for component in components), 1)
     bounded_score = round(max(0.0, min(raw_score, 100.0)), 1)
     if bounded_score != raw_score:
         adjustment = round(bounded_score - raw_score, 1)
@@ -199,6 +228,91 @@ def _validate_input(responsibility: PriorityInput, now: datetime) -> None:
         or responsibility.due_at.utcoffset() is None
     ):
         raise ValueError("due_at must be timezone-aware")
+
+
+def _task_priority(
+    task: PriorityInput, now: datetime, weights: PriorityWeights
+) -> PriorityResult:
+    if (
+        not all(
+            isfinite(value) and value >= 1
+            for value in (weights.task_due_today, weights.task_overdue, weights.task_effort_max)
+        )
+        or weights.task_overdue < weights.task_due_today
+    ):
+        raise ValueError(
+            "task pressure multipliers must be finite, at least 1, and rise when overdue"
+        )
+
+    days_remaining = (
+        (task.due_at.astimezone(now.tzinfo).date() - now.date()).days
+        if task.due_at is not None
+        else None
+    )
+    importance = Importance(task.importance)
+    deadline = 1.0
+    effort = 1.0
+    duration = _duration(task.estimated_minutes)
+    deadline_detail = "No finish-by date"
+    effort_detail = f"{duration} estimated with no deadline"
+    if days_remaining is not None:
+        if days_remaining < 0:
+            deadline = weights.task_overdue
+            deadline_detail = f"Overdue by {_days(-days_remaining)}"
+        else:
+            deadline = 1 + (weights.task_due_today - 1) / (1 + days_remaining / 3)
+            deadline_detail = (
+                "Due today" if days_remaining == 0 else f"Due in {_days(days_remaining)}"
+            )
+
+        available_days = max(days_remaining, 0) + 1
+        reference_minutes = available_days * 120
+        effort_share = task.estimated_minutes / (task.estimated_minutes + reference_minutes)
+        effort = 1 + (weights.task_effort_max - 1) * effort_share
+        effort_detail = f"{duration} to schedule across {_days(available_days)}, including today"
+
+    product = importance.multiplier * deadline * effort
+    reference = (
+        Importance.HIGHEST.multiplier * _TASK_OVERDUE_MULTIPLIER * _TASK_MAX_EFFORT_MULTIPLIER
+    )
+    score = round(100 * min(1.0, product / reference), 1)
+    components = (
+        PriorityComponent(
+            PriorityReasonCode.IMPORTANCE,
+            None,
+            f"Importance: {importance.label} ({_factor(importance.multiplier)}).",
+            multiplier=importance.multiplier,
+        ),
+        PriorityComponent(
+            PriorityReasonCode.DEADLINE,
+            None,
+            f"Deadline: {deadline_detail} ({_factor(deadline)}).",
+            multiplier=deadline,
+        ),
+        PriorityComponent(
+            PriorityReasonCode.ESTIMATED_TIME,
+            None,
+            f"Estimated time: {effort_detail} ({_factor(effort)}).",
+            multiplier=effort,
+        ),
+    )
+    return PriorityResult(score, components)
+
+
+def _factor(multiplier: float) -> str:
+    return "×" + f"{multiplier:.2f}".rstrip("0").rstrip(".")
+
+
+def _days(count: int) -> str:
+    return f"{count} day" if count == 1 else f"{count} days"
+
+
+def _duration(minutes: int) -> str:
+    hours, remainder = divmod(minutes, 60)
+    if hours == 0:
+        return f"{remainder} min"
+    hour_label = f"{hours} hour" if hours == 1 else f"{hours} hours"
+    return f"{hour_label} {remainder} min" if remainder else hour_label
 
 
 def _urgency_component(

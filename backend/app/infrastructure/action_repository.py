@@ -2,7 +2,7 @@ import json
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.application.actions import NotificationFieldValue
@@ -142,9 +142,24 @@ class SqlAlchemyActionRepository:
     def confirm_confirmation(
         self, confirmation_id: str, *, timestamp: datetime
     ) -> ConfirmationRecord | None:
+        eligible_proposal = select(ConfirmationRecordRow.proposal_id).where(
+            ConfirmationRecordRow.id == confirmation_id,
+            ConfirmationRecordRow.confirmed_at.is_(None),
+            ConfirmationRecordRow.consumed_at.is_(None),
+            ConfirmationRecordRow.revoked_at.is_(None),
+            ConfirmationRecordRow.expires_at > timestamp,
+        ).scalar_subquery()
+        # Claim the pending proposal atomically, including when it has several tokens.
+        claim = update(ActionProposalRow).where(
+            ActionProposalRow.id == eligible_proposal,
+            ActionProposalRow.status == ProposalStatus.PENDING.value,
+            ActionProposalRow.expires_at > timestamp,
+        ).values(status=ProposalStatus.CONFIRMED.value, updated_at=timestamp)
+        if self._session.execute(claim).rowcount != 1:
+            return None
         row = self._session.get(ConfirmationRecordRow, confirmation_id)
         if row is None:
-            return None
+            raise RuntimeError("Claimed confirmation could not be loaded")
         row.confirmed_at = timestamp
         self._session.flush()
         return self._confirmation(row)

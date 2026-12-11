@@ -19,7 +19,7 @@ FastAPI routes -> task service -> priority engine
 ## Key decisions
 
 1. **Local-first:** SQLite is the default and no account is required for the MVP.
-2. **Explainable priority:** urgency, importance, effort fit, and status are calculated in ordinary Python. The API returns both the score and human-readable reasons.
+2. **Explainable task priority:** importance, deadline, and estimated time are calculated in ordinary Python. The API returns both the score and human-readable reasons.
 3. **AI is an adapter:** a future language model may interpret commands, but it will call validated application services rather than write directly to storage.
 4. **Portable boundaries:** database configuration and API URLs come from environment variables so deployment can evolve without replacing domain logic.
 5. **Safe integrations:** external calendar and email adapters will be isolated and begin read-only.
@@ -53,10 +53,36 @@ title or ID and asks for clarification instead of guessing between duplicate tit
 At confirmation time the application recalculates the relevant profile-scoped list
 state hash, validates the one-use token, applies the mutation in the active profile,
 and records the execution. Incomplete requests return a clarification result.
+The conversation retains the request text and clarification field. An answer sends
+both back in the optional `follow_up` message object. The assistant interprets the
+original request, applies the answer to the supported field, and runs the resulting
+command through the regular dispatcher. If more information is needed, the result
+includes the updated request text in `data.request_text` for the next turn. Month/day
+event dates use the active request's local calendar year when the date is still
+ahead. Ambiguous short dates return a `year` clarification and preserve the
+requested month and day. Task creation uses the same calendar rules and accepts
+a finish-by date, duration, importance, and category alongside the title. For
+example, `add a school task: Review notes due 12/20, estimated 5 hours, importance Required`
+maps school to Education. If a supplied detail needs clarification, Aria keeps the
+other fields. The resulting preview and saved task use the same resolved values.
+The user can start a new request, and changing profiles clears the conversation.
 Unsupported language fails with local examples rather than silently guessing.
 This deliberately limited offline interpreter keeps the clean-install demo useful
 without a model; the bounded language-model adapter remains the path for the full
 Version 1 command catalog.
+
+With the opt-in local model, the creation interpreter returns a strict task or
+all-day event draft, a missing-field clarification, or an unsupported result.
+Aria validates and normalizes drafts, then builds the same command envelope for
+the preview dispatcher. In model-backed clarifications, `data.model_draft`
+contains the validated fields needed for the next turn. The composer sends
+that draft in `follow_up.draft`. The server validates it again and resolves the
+answer without another model call. The request's actor and active profile remain
+outside the model response.
+
+The conversation renders labeled preview fields for supported task and event changes.
+Saved event results include location and availability so the same details can be
+shown after confirmation. Proposal payloads remain structured for execution.
 
 Successful assistant mutations publish a typed in-browser data-change signal after
 the confirmed API result returns. The matching task or event hook then reloads its
@@ -130,10 +156,25 @@ typed responsibility input. Callers must supply an aware current instant; the en
 never reads the system clock. Weight sets are immutable inputs, so configuration can
 change policy without hiding calculations in persistence or presentation code.
 
-Every result contains stable reason codes and point-bearing components in addition
-to display text. Component points reconcile exactly to the bounded score, including
-an explicit cap adjustment when a raw total falls outside 0–100. Completed items
-return zero without urgency or effort bonuses.
+Three positive factors multiply together to rank an open task:
+
+- **Importance** uses 1×, 1.3×, 1.6×, 2×, and 2.5× for Optional, Suggested, Needed,
+  Required, and Highest. Stored and API importance values remain 1–5.
+- **Deadline** rises from near 1× for distant work to 4× when due today and 4.5×
+  when overdue. For a future deadline the factor is
+  `1 + 3 / (1 + days remaining / 3)`. An undated task gets a neutral 1×.
+- **Estimated time** starts at 1× and rises toward 2.5× as the estimate takes up
+  more of the time left. The factor is `1 + 1.5 × effort share`, where the share
+  is estimated minutes divided by estimated minutes plus 120 minutes for each
+  day including today and the finish-by day. Overdue work uses one day.
+  An undated task gets a neutral 1×. The two-hour reference is a scoring weight.
+
+Aria multiplies the unrounded factors, then scales their product by the
+default maximum of 28.125 to display 0–100, capped at 100 and rounded to a
+tenth. A lower-importance task close to its deadline can outrank a higher-
+importance task with more time. The task API publishes each `multiplier` and
+leaves component `points` empty for open tasks. Completed tasks score zero.
+Other responsibility types retain point-based priority rules.
 
 ## Availability and conflict engine
 

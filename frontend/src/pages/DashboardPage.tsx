@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { AppHeader } from "../components/AppHeader";
 import { MetricCard } from "../components/MetricCard";
+import { NextUp } from "../components/NextUp";
 import { StatusMessage } from "../components/StatusMessage";
 import { AssistantWorkspace } from "../features/assistant/AssistantWorkspace";
 import { WeeklyAgenda } from "../features/agenda/WeeklyAgenda";
@@ -118,10 +119,7 @@ export function DashboardPage() {
     categoryFilter !== "All" || completionFilter !== "all" || normalizedQuery.length > 0;
   const openTasks = tasks.filter((task) => !task.is_completed);
   const focusMinutes = openTasks.reduce((sum, task) => sum + task.estimated_minutes, 0);
-  const topPriority = openTasks.reduce(
-    (highest, task) => Math.max(highest, task.priority.score),
-    0,
-  );
+  const topTask = openTasks[0];
 
   return (
     <div className="app-shell">
@@ -129,22 +127,18 @@ export function DashboardPage() {
 
       <main id="main-content">
         <section className="hero" aria-labelledby="dashboard-title">
-          <div>
-            <p className="eyebrow">Today’s overview</p>
-            <h1 id="dashboard-title">Make space for what matters.</h1>
-            <p className="subtle">
-              Aria ranks responsibilities with clear rules while leaving room for life.
-            </p>
-          </div>
+          <h1 id="dashboard-title">Dashboard</h1>
           <div className="metrics" aria-label="Task overview">
             <MetricCard value={openTasks.length} label="open tasks" />
             <MetricCard
               value={`${Math.round((focusMinutes / 60) * 10) / 10}h`}
               label="estimated focus"
             />
-            <MetricCard value={topPriority} label="top priority" />
+            <MetricCard value={topTask?.priority.score ?? 0} label="top priority" />
           </div>
         </section>
+
+        <NextUp task={topTask} tasksLoading={loading} taskError={error} eventState={eventState} />
 
         <div className="workspace">
           <section className="panel task-panel" aria-labelledby="responsibilities-title">

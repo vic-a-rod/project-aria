@@ -43,12 +43,15 @@ export function TaskList({
                 {task.category} · {task.estimated_minutes} min
                 {task.due_date ? ` · due ${task.due_date}` : ""}
               </span>
-              <details>
-                <summary>Why this priority?</summary>
-                {task.priority.reasons.map((reason) => (
-                  <p key={reason}>{reason}</p>
-                ))}
-              </details>
+              {!task.is_completed && (
+                <details>
+                  <summary>Why this priority?</summary>
+                  <p>These three factors multiply together to set the priority score.</p>
+                  {task.priority.reasons.map((reason) => (
+                    <p key={reason}>{reason}</p>
+                  ))}
+                </details>
+              )}
             </div>
             <div className="score" aria-label={`Priority score ${task.priority.score}`}>
               <strong>{task.priority.score}</strong>

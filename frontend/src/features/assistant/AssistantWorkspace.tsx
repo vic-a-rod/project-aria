@@ -5,6 +5,11 @@ import {
   PROFILE_CHANGED_EVENT,
 } from "../../lib/api";
 import { assistantApi } from "./api";
+import {
+  AssistantEventDetails,
+  AssistantProposalPreview,
+  AssistantTaskDetails,
+} from "./AssistantPreview";
 import type { AssistantResult } from "./types";
 
 interface ConversationItem {
@@ -12,17 +17,12 @@ interface ConversationItem {
   request: string;
   result?: AssistantResult;
   error?: string;
+  clarificationDismissed?: boolean;
 }
 
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError && error.detail) return error.detail;
   return "Aria could not process that request. The local API may be unavailable.";
-}
-
-function formatValue(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "Not set";
-  if (typeof value === "object") return JSON.stringify(value, null, 2);
-  return String(value);
 }
 
 export function AssistantWorkspace() {
@@ -31,6 +31,26 @@ export function AssistantWorkspace() {
   const [sending, setSending] = useState(false);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const lastReply = [...items].reverse().find((item) => item.result);
+  const clarification = lastReply?.result?.clarification;
+  const requestText = lastReply?.result?.data.request_text;
+  const modelDraft = lastReply?.result?.data.model_draft;
+  const followUp = lastReply && clarification && !lastReply.clarificationDismissed
+    ? {
+        request_text: typeof requestText === "string" ? requestText : lastReply.request,
+        field: clarification.field,
+        ...(modelDraft === undefined ? {} : { draft: modelDraft }),
+      }
+    : undefined;
+
+  function dismissClarification() {
+    setItems((current) =>
+      current.map((item) =>
+        item.id === lastReply?.id ? { ...item, clarificationDismissed: true } : item,
+      ),
+    );
+    inputRef.current?.focus();
+  }
 
   useEffect(() => {
     function resetConversation() {
@@ -50,7 +70,9 @@ export function AssistantWorkspace() {
     setSending(true);
     setItems((current) => [...current, { id, request }]);
     try {
-      const result = await assistantApi.send(request);
+      const result = await (followUp
+        ? assistantApi.send(request, followUp)
+        : assistantApi.send(request));
       setItems((current) =>
         current.map((item) => (item.id === id ? { ...item, result } : item)),
       );
@@ -97,7 +119,7 @@ export function AssistantWorkspace() {
           <p className="eyebrow">Typed assistant</p>
           <h2 id="assistant-title">Plan with Aria</h2>
         </div>
-        <span className="assistant-local-badge">Offline demo</span>
+        <span className="assistant-local-badge">Local only</span>
       </div>
 
       <div className="assistant-conversation" aria-live="polite">
@@ -106,7 +128,7 @@ export function AssistantWorkspace() {
             <strong>Try a real local command.</strong>
             <span>
               Use “show my tasks”, “complete task: Review the fictional brief”, or “add
-              event: Fictional review on 2030-01-15”.
+              event: Fictional review on 01/15/2030”.
             </span>
             <span>Aria previews saved changes and waits for your confirmation.</span>
           </div>
@@ -138,8 +160,8 @@ export function AssistantWorkspace() {
                                 type="button"
                                 disabled={sending}
                                 onClick={() => {
+                                  dismissClarification();
                                   setText(`complete task #${value}`);
-                                  inputRef.current?.focus();
                                 }}
                               >
                                 {label}
@@ -152,19 +174,17 @@ export function AssistantWorkspace() {
                 )}
 
                 {item.result.proposals.map((proposal) => (
-                  <div className="assistant-proposal" key={proposal.proposal_id}>
-                    <strong>Proposed change</strong>
-                    <p>{proposal.summary}</p>
-                    <dl>
-                      {proposal.changes.map((change) => (
-                        <div key={change.field}>
-                          <dt>{change.field}</dt>
-                          <dd>{formatValue(change.after)}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  </div>
+                  <AssistantProposalPreview key={proposal.proposal_id} proposal={proposal} />
                 ))}
+
+                {item.result.status === "succeeded" &&
+                  item.result.command_name === "events.create" && (
+                    <AssistantEventDetails event={item.result.data.event} />
+                  )}
+                {item.result.status === "succeeded" &&
+                  item.result.command_name === "tasks.create" && (
+                    <AssistantTaskDetails task={item.result.data.task} />
+                  )}
 
                 {item.result.confirmation && (
                   <div className="assistant-confirmation">
@@ -210,7 +230,7 @@ export function AssistantWorkspace() {
           value={text}
           rows={2}
           maxLength={2_000}
-          placeholder="Show my tasks"
+          placeholder={followUp ? "Reply to Aria" : "Show my tasks"}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
@@ -222,6 +242,16 @@ export function AssistantWorkspace() {
         <button className="primary" type="submit" disabled={sending || !text.trim()}>
           {sending ? "Sending…" : "Send request"}
         </button>
+        {followUp && (
+          <button
+            className="text-button assistant-new-request"
+            type="button"
+            disabled={sending}
+            onClick={dismissClarification}
+          >
+            Start a new request
+          </button>
+        )}
       </form>
     </section>
   );

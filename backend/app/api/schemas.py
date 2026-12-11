@@ -100,8 +100,9 @@ class PriorityExplanation(BaseModel):
 
 class PriorityComponentExplanation(BaseModel):
     code: str
-    points: float
+    points: float | None
     detail: str
+    multiplier: float | None = None
 
 
 class TaskRead(TaskFields):
@@ -144,6 +145,7 @@ class TaskRead(TaskFields):
                         code=component.code.value,
                         points=component.points,
                         detail=component.detail,
+                        multiplier=component.multiplier,
                     )
                     for component in view.priority.components
                 ],

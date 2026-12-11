@@ -4,6 +4,8 @@ from enum import StrEnum
 from typing import Protocol
 from uuid import UUID
 
+from pydantic import JsonValue
+
 
 class LanguageModelProviderKind(StrEnum):
     DISABLED = "disabled"
@@ -57,6 +59,7 @@ class LanguageModelRequest:
     allowed_command_names: tuple[str, ...]
     context: tuple[LanguageModelContextItem, ...] = ()
     max_output_characters: int = 4_000
+    output_schema: dict[str, JsonValue] | None = None
 
     def __post_init__(self) -> None:
         if not self.system_instruction.strip() or not self.user_text.strip():

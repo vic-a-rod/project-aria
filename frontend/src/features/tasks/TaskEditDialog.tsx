@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { handleDialogKeyboard } from "../../components/dialogKeyboard";
+import { taskImportanceLevels } from "./taskDefaults";
 import type { Task, TaskUpdate } from "./types";
 
 type TaskEditDialogProps = {
@@ -169,7 +170,7 @@ export function TaskEditDialog({
                 />
               </label>
               <label>
-                Due date
+                Finish by
                 <input
                   type="date"
                   value={draft.due_date ?? ""}
@@ -182,7 +183,7 @@ export function TaskEditDialog({
 
             <div className="form-row">
               <label>
-                Estimated minutes
+                Estimated time (minutes)
                 <input
                   type="number"
                   min="5"
@@ -202,9 +203,9 @@ export function TaskEditDialog({
                     setDraft({ ...draft, importance: Number(event.target.value) })
                   }
                 >
-                  {[1, 2, 3, 4, 5].map((value) => (
+                  {taskImportanceLevels.map(({ value, label }) => (
                     <option key={value} value={value}>
-                      {value}
+                      {label}
                     </option>
                   ))}
                 </select>

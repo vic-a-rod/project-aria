@@ -53,15 +53,14 @@ def test_task_lifecycle_uses_injected_clock(client: TestClient) -> None:
     assert created.status_code == 201
     task = created.json()
     assert task["created_at"] == "2026-11-09T17:00:00Z"
-    assert task["priority"]["score"] == 85
-    assert task["priority"]["reason_codes"] == [
-        "importance",
-        "due_today",
-        "quick_win",
-    ]
-    assert sum(
-        component["points"] for component in task["priority"]["components"]
-    ) == task["priority"]["score"]
+    assert task["importance"] == 4
+    assert task["priority"]["score"] == 35.8
+    assert task["priority"]["reason_codes"] == ["importance", "deadline", "estimated_time"]
+    assert task["priority"]["reasons"][0] == "Importance: Required (×2)."
+    importance, deadline, effort = task["priority"]["components"]
+    assert [importance["points"], deadline["points"], effort["points"]] == [None, None, None]
+    assert [importance["multiplier"], deadline["multiplier"]] == [2.0, 4.0]
+    assert effort["multiplier"] == pytest.approx(1 + 1.5 * 25 / 145)
     assert task["project"] == "Fictional coursework"
     assert task["recurrence"] == "FREQ=WEEKLY;BYDAY=MO"
     assert task["completed_at"] is None
@@ -81,6 +80,41 @@ def test_task_lifecycle_uses_injected_clock(client: TestClient) -> None:
 
     deleted = client.delete(f"/api/tasks/{task['id']}")
     assert deleted.status_code == 204
+
+
+def test_priority_orders_the_longer_math_final_ahead_of_orientation(client: TestClient) -> None:
+    example_tasks = [
+        {"title": "ASU required orientation", "due_date": "2026-11-30", "estimated_minutes": 60},
+        {"title": "Study for math final", "due_date": "2026-11-22", "estimated_minutes": 300},
+    ]
+    for task in example_tasks:
+        response = client.post("/api/tasks", json={**task, "importance": 4})
+        created = response.raise_for_status().json()
+        assert created["importance"] == 4
+
+    math, orientation = client.get("/api/tasks").raise_for_status().json()
+    assert math["title"] == "Study for math final"
+    assert orientation["title"] == "ASU required orientation"
+    assert math["priority"]["score"] > orientation["priority"]["score"]
+    math_components = math["priority"]["components"]
+    orientation_components = orientation["priority"]["components"]
+    assert math_components[0]["multiplier"] == orientation_components[0]["multiplier"]
+    assert math_components[1]["multiplier"] > orientation_components[1]["multiplier"]
+    assert math_components[2]["multiplier"] > orientation_components[2]["multiplier"]
+    assert "5 hours" in math["priority"]["reasons"][2]
+
+
+def test_task_list_can_place_a_lower_importance_urgent_task_first(client: TestClient) -> None:
+    tasks = [
+        {"title": "Distant fictional project", "due_date": "2026-12-09", "importance": 5},
+        {"title": "Urgent fictional errand", "due_date": "2026-11-09", "importance": 1},
+    ]
+    for task in tasks:
+        client.post("/api/tasks", json={**task, "estimated_minutes": 60}).raise_for_status()
+
+    response = client.get("/api/tasks", params={"limit": 1}).raise_for_status()
+    assert response.json()[0]["title"] == "Urgent fictional errand"
+    assert response.json()[0]["importance"] == 1
 
 
 def test_health_and_local_cors_defaults(client: TestClient) -> None:
@@ -213,6 +247,285 @@ def test_local_demo_persists_confirmed_changes_by_profile_after_restart(tmp_path
         assert (saved_event["id"], saved_event["title"]) == (event_id, event_title)
         assert saved_event["all_day"] is True
         assert saved_event["start_date"] == "2026-11-12"
+
+
+def test_assistant_continues_event_clarification_until_confirmation(client: TestClient) -> None:
+    messages = "/api/assistant/messages"
+    first = client.post(messages, json={"text": "add an event"}).raise_for_status().json()
+    assert first["status"] == "needs_clarification"
+    assert first["clarification"]["field"] == "title"
+
+    second = client.post(
+        messages,
+        json={
+            "text": "Fictional workshop",
+            "follow_up": {"request_text": first["data"]["request_text"], "field": "title"},
+        },
+    ).raise_for_status().json()
+    assert second["status"] == "needs_clarification"
+    assert second["clarification"]["field"] == "start_date"
+    follow_up = {"request_text": second["data"]["request_text"], "field": "start_date"}
+
+    invalid = client.post(messages, json={"text": "tomorrow", "follow_up": follow_up})
+    assert invalid.status_code == 422
+    assert "YYYY-MM-DD" in invalid.json()["detail"]
+
+    preview = client.post(
+        messages, json={"text": "12/05", "follow_up": follow_up}
+    ).raise_for_status().json()
+    assert preview["status"] == "requires_confirmation"
+    assert preview["proposals"][0]["changes"][0]["after"]["title"] == "Fictional workshop"
+    assert client.get("/api/events").raise_for_status().json() == []
+
+    result = client.post(
+        "/api/assistant/confirmations", json=preview["confirmation"]
+    ).raise_for_status().json()
+    assert result["status"] == "succeeded"
+    assert result["data"]["event"]["start_date"] == "2026-12-05"
+    assert result["data"]["event"]["blocks_time"] is True
+    assert result["data"]["event"]["location"] == ""
+
+
+@pytest.mark.parametrize(
+    ("entered_date", "expected_date"),
+    [
+        ("12-05", "2026-12-05"),
+        ("12/05", "2026-12-05"),
+        ("2025-12-05", "2025-12-05"),
+        ("12-05-2028", "2028-12-05"),
+        ("12/05/2028", "2028-12-05"),
+    ],
+)
+def test_assistant_resolves_event_date_in_preview(
+    client: TestClient, entered_date: str, expected_date: str
+) -> None:
+    preview = client.post(
+        "/api/assistant/messages",
+        json={"text": f"add event: Fictional workshop on {entered_date}"},
+    ).raise_for_status().json()
+
+    assert preview["status"] == "requires_confirmation"
+    assert preview["proposals"][0]["changes"][0]["after"]["start_date"] == expected_date
+    assert client.get("/api/events").raise_for_status().json() == []
+
+
+@pytest.mark.parametrize(
+    ("entered_date", "time_zone", "year", "expected_date"),
+    [
+        ("01/15", "UTC", "2027", "2027-01-15"),
+        ("02-29", "UTC", "2028", "2028-02-29"),
+        ("11/10", "Pacific/Kiritimati", "2026", "2026-11-10"),
+    ],
+)
+def test_assistant_asks_for_year_when_shorthand_has_no_future_match(
+    client: TestClient, entered_date: str, time_zone: str, year: str, expected_date: str
+) -> None:
+    messages = "/api/assistant/messages"
+    request = f"add event: Fictional workshop on {entered_date}"
+    clarification = client.post(
+        messages, json={"text": request, "time_zone": time_zone}
+    ).raise_for_status().json()
+    assert clarification["status"] == "needs_clarification"
+    assert clarification["clarification"]["field"] == "year"
+    assert clarification["proposals"] == []
+
+    preview = client.post(
+        messages,
+        json={
+            "text": year,
+            "time_zone": time_zone,
+            "follow_up": {"request_text": clarification["data"]["request_text"], "field": "year"},
+        },
+    ).raise_for_status().json()
+    assert preview["status"] == "requires_confirmation"
+    assert preview["proposals"][0]["changes"][0]["after"]["start_date"] == expected_date
+    assert client.get("/api/events").raise_for_status().json() == []
+
+
+@pytest.mark.parametrize(
+    ("request_text", "due_date"),
+    [
+        ("add task: Review fictional notes due 12-05", "2026-12-05"),
+        ("add task: Review fictional notes due on 12/05", "2026-12-05"),
+        ("create a task Review fictional notes finish by 2028-12-05", "2028-12-05"),
+        ("add task: Review fictional notes by 12/05/2028", "2028-12-05"),
+    ],
+)
+def test_assistant_task_due_date_survives_confirmation(
+    client: TestClient, request_text: str, due_date: str
+) -> None:
+    preview = client.post(
+        "/api/assistant/messages", json={"text": request_text}
+    ).raise_for_status().json()
+    assert preview["status"] == "requires_confirmation"
+    assert client.get("/api/tasks").raise_for_status().json() == []
+
+    confirmed = client.post(
+        "/api/assistant/confirmations", json=preview["confirmation"]
+    ).raise_for_status().json()
+    [saved] = client.get("/api/tasks").raise_for_status().json()
+
+    assert confirmed["status"] == "succeeded"
+    assert saved["id"] == confirmed["data"]["task"]["id"]
+    assert saved["due_date"] == due_date
+    assert saved["title"] == "Review fictional notes"
+    assert confirmed["data"]["task"]["due_date"] == due_date
+    assert preview["proposals"][0]["changes"][0]["after"]["due_date"] == due_date
+
+
+@pytest.mark.parametrize(
+    ("request_text", "replies", "expected_date"),
+    [
+        ("add a task", [("title", "Draft fictional outline due 12/05")], "2026-12-05"),
+        ("add a task due 12-05", [("title", "Draft fictional outline")], "2026-12-05"),
+        (
+            "add task: Draft fictional outline due",
+            [("due_date", "01/15"), ("year", "2027")],
+            "2027-01-15",
+        ),
+        ("add task: Draft fictional outline due tomorrow", [("due_date", "12-05")], "2026-12-05"),
+    ],
+)
+def test_assistant_preserves_task_due_date_across_clarifications(
+    client: TestClient, request_text: str, replies: list[tuple[str, str]], expected_date: str
+) -> None:
+    messages = "/api/assistant/messages"
+    result = client.post(messages, json={"text": request_text}).raise_for_status().json()
+    for field, reply in replies:
+        assert result["status"] == "needs_clarification"
+        assert result["clarification"]["field"] == field
+        assert result["proposals"] == []
+        result = client.post(
+            messages,
+            json={
+                "text": reply,
+                "follow_up": {"request_text": result["data"]["request_text"], "field": field},
+            },
+        ).raise_for_status().json()
+
+    assert result["status"] == "requires_confirmation"
+    assert result["proposals"][0]["changes"][0]["after"]["due_date"] == expected_date
+    assert client.get("/api/tasks").raise_for_status().json() == []
+    confirmed = client.post(
+        "/api/assistant/confirmations", json=result["confirmation"]
+    ).raise_for_status().json()
+    [saved] = client.get("/api/tasks").raise_for_status().json()
+
+    assert confirmed["status"] == "succeeded"
+    assert confirmed["data"]["task"]["due_date"] == expected_date
+    assert saved["title"] == "Draft fictional outline"
+    assert saved["due_date"] == expected_date
+
+
+@pytest.mark.parametrize(
+    ("request_text", "replies", "expected_date", "minutes", "importance"),
+    [
+        (
+            "add task: Review fictional lab notes for school due 12/05, "
+            "it will take 5 hours, importance Required",
+            [],
+            "2026-12-05",
+            300,
+            4,
+        ),
+        (
+            "create a school task: Review fictional lab notes due 12-05, "
+            "estimated 1 hour and 30 minutes, importance 5",
+            [],
+            "2026-12-05",
+            90,
+            5,
+        ),
+        (
+            "add task: Review fictional lab notes due 01/15, category: school, "
+            "estimated: 1.5 hours, importance: Required",
+            [("year", "2027")],
+            "2027-01-15",
+            90,
+            4,
+        ),
+        (
+            "add task: Review fictional lab notes due 12-05; category:; "
+            "estimated:; importance:",
+            [("estimated_minutes", "2 hours"), ("importance", "Needed"), ("category", "school")],
+            "2026-12-05",
+            120,
+            3,
+        ),
+    ],
+)
+def test_assistant_confirms_and_reads_back_school_task_details(
+    client: TestClient,
+    request_text: str,
+    replies: list[tuple[str, str]],
+    expected_date: str,
+    minutes: int,
+    importance: int,
+) -> None:
+    messages = "/api/assistant/messages"
+    response = client.post(messages, json={"text": request_text}).raise_for_status().json()
+    for field, answer in replies:
+        assert response["status"] == "needs_clarification"
+        assert response["clarification"]["field"] == field
+        response = client.post(
+            messages,
+            json={
+                "text": answer,
+                "follow_up": {"request_text": response["data"]["request_text"], "field": field},
+            },
+        ).raise_for_status().json()
+
+    assert response["status"] == "requires_confirmation"
+    assert client.get("/api/tasks").raise_for_status().json() == []
+    confirmed = client.post(
+        "/api/assistant/confirmations", json=response["confirmation"]
+    ).raise_for_status().json()
+    assert confirmed["status"] == "succeeded"
+    [saved] = client.get("/api/tasks", params={"category": "Education"}).raise_for_status().json()
+    assert saved["id"] == confirmed["data"]["task"]["id"]
+
+    expected = {
+        "title": "Review fictional lab notes",
+        "category": "Education",
+        "due_date": expected_date,
+        "estimated_minutes": minutes,
+        "importance": importance,
+    }
+    for task in (response["proposals"][0]["changes"][0]["after"], confirmed["data"]["task"], saved):
+        assert {key: task[key] for key in expected} == expected
+
+
+def test_assistant_follows_up_with_a_task_title_or_id(client: TestClient) -> None:
+    messages = "/api/assistant/messages"
+    missing_title = client.post(
+        messages, json={"text": "add a task"}
+    ).raise_for_status().json()
+    creation = client.post(
+        messages,
+        json={
+            "text": "Fictional briefing",
+            "follow_up": {"request_text": missing_title["data"]["request_text"], "field": "title"},
+        },
+    ).raise_for_status().json()
+    assert creation["status"] == "requires_confirmation"
+    assert client.get("/api/tasks").raise_for_status().json() == []
+    created = client.post(
+        "/api/assistant/confirmations", json=creation["confirmation"]
+    ).raise_for_status().json()
+    task_id = created["data"]["task"]["id"]
+
+    missing_task = client.post(
+        messages, json={"text": "complete task"}
+    ).raise_for_status().json()
+    completion = client.post(
+        messages,
+        json={
+            "text": f"#{task_id}",
+            "follow_up": {"request_text": missing_task["data"]["request_text"], "field": "task"},
+        },
+    ).raise_for_status().json()
+    assert completion["status"] == "requires_confirmation"
+    assert client.get("/api/tasks").raise_for_status().json()[0]["is_completed"] is False
 
 
 def test_task_search_filters_sort_and_pagination(client: TestClient) -> None:

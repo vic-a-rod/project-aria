@@ -16,7 +16,12 @@ from app.api.profile_routes import create_profile_router
 from app.api.routes import create_api_router
 from app.api.synchronization_routes import create_synchronization_router
 from app.application.clock import Clock
-from app.application.language_models import LanguageModelAdapter, LanguageModelGateway
+from app.application.language_models import (
+    LanguageModelAdapter,
+    LanguageModelGateway,
+    LanguageModelProviderKind,
+)
+from app.application.local_creation import LocalCreationInterpreter
 from app.config import Settings
 from app.infrastructure import models  # noqa: F401
 from app.infrastructure.clock import SystemClock
@@ -37,6 +42,7 @@ from app.infrastructure.dependencies import (
 )
 from app.infrastructure.language_model import DisabledLanguageModelAdapter
 from app.infrastructure.migrations_runner import upgrade_database
+from app.infrastructure.ollama import OllamaLanguageModelAdapter
 
 
 def create_app(
@@ -51,8 +57,17 @@ def create_app(
     database_engine = engine or create_database_engine(settings.database_url)
     sessions = session_factory or create_session_factory(database_engine)
     application_clock = clock or SystemClock(ZoneInfo(settings.time_zone))
-    model_gateway = LanguageModelGateway(
-        language_model or DisabledLanguageModelAdapter()
+    adapter = language_model
+    if adapter is None and settings.local_model_enabled:
+        adapter = OllamaLanguageModelAdapter(
+            model=settings.local_model_name, timeout=settings.local_model_timeout_seconds
+        )
+    model_gateway = LanguageModelGateway(adapter or DisabledLanguageModelAdapter())
+    creation_interpreter = (
+        LocalCreationInterpreter(model_gateway)
+        if settings.local_model_enabled
+        and model_gateway.descriptor.kind is LanguageModelProviderKind.LOCAL
+        else None
     )
 
     @asynccontextmanager
@@ -94,6 +109,7 @@ def create_app(
         create_assistant_service_dependency,
         sessions,
         application_clock,
+        creation_interpreter,
     )
     app.include_router(create_assistant_router(assistant_service_dependency))
     event_service_dependency = partial(

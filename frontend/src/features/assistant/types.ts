@@ -48,6 +48,12 @@ export interface AssistantClarification {
   allow_free_text: boolean;
 }
 
+export interface AssistantFollowUp {
+  request_text: string;
+  field: string;
+  draft?: unknown;
+}
+
 export interface AssistantResult {
   command_name: string;
   correlation_id: string;

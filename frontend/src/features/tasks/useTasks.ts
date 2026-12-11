@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { taskApi } from "./api";
 import { ASSISTANT_DATA_CHANGED_EVENT, PROFILE_CHANGED_EVENT } from "../../lib/api";
+import { compareTaskPriority } from "./taskPriorityOrder";
 import type { NewTask, Task, TaskUpdate } from "./types";
 
 function sortTasks(tasks: Task[]): Task[] {
-  return [...tasks].sort((left, right) => {
-    if (left.is_completed !== right.is_completed) return left.is_completed ? 1 : -1;
-    return right.priority.score - left.priority.score;
-  });
+  return [...tasks].sort(compareTaskPriority);
 }
 
 function messageFor(error: unknown, fallback: string): string {

@@ -1,4 +1,5 @@
 import type { CalendarEvent } from "../events/types";
+import { compareTaskPriority } from "../tasks/taskPriorityOrder";
 import type { Task } from "../tasks/types";
 
 interface WeeklyAgendaProps {
@@ -14,7 +15,6 @@ interface AgendaItem {
   type: "event" | "task";
   title: string;
   meta: string;
-  sortKey: string;
 }
 
 function localDateKey(date: Date): string {
@@ -80,25 +80,27 @@ function itemsForDay(
 ): AgendaItem[] {
   const eventItems: AgendaItem[] = events
     .filter((event) => eventDate(event) === date)
+    .sort((left, right) =>
+      Number(right.all_day) - Number(left.all_day) ||
+      (left.start_at ?? "").localeCompare(right.start_at ?? "") ||
+      left.id - right.id,
+    )
     .map((event) => ({
       id: `event-${event.id}`,
       type: "event",
       title: event.title,
       meta: `${eventTime(event)} · ${event.kind}${event.location ? ` · ${event.location}` : ""}`,
-      sortKey: `0-${event.all_day ? "0000" : event.start_at ?? ""}-${event.id}`,
     }));
   const taskItems: AgendaItem[] = tasks
     .filter((task) => !task.is_completed && task.due_date === date)
+    .sort(compareTaskPriority)
     .map((task) => ({
       id: `task-${task.id}`,
       type: "task",
       title: task.title,
       meta: `Due today · priority ${task.priority.score} · ${task.estimated_minutes} min`,
-      sortKey: `1-${String(1000 - task.priority.score).padStart(4, "0")}-${task.id}`,
     }));
-  return [...eventItems, ...taskItems].sort((left, right) =>
-    left.sortKey.localeCompare(right.sortKey),
-  );
+  return [...eventItems, ...taskItems];
 }
 
 export function WeeklyAgenda({

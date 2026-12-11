@@ -150,11 +150,14 @@ class ActionService:
         self._repository.commit()
         return created
 
-    def get_proposal(self, proposal_id: str) -> ActionProposal:
+    def get_proposal(self, proposal_id: str, *, expire_if_due: bool = True) -> ActionProposal:
         proposal = self._repository.get_proposal(proposal_id)
         if proposal is None:
             raise ActionNotFoundError(proposal_id)
-        if proposal.status == ProposalStatus.PENDING and proposal.expires_at <= self._clock.now():
+        if (
+            expire_if_due and proposal.status == ProposalStatus.PENDING
+            and proposal.expires_at <= self._clock.now()
+        ):
             expired = self._repository.set_proposal_status(
                 proposal.id, ProposalStatus.EXPIRED, timestamp=self._clock.now()
             )
@@ -232,29 +235,35 @@ class ActionService:
         token: str,
         current_state_hash: str,
         actor_id: str,
+        expected_proposal_id: str | None = None,
+        expected_profile_id: str | None = None,
     ) -> ConfirmationRecord:
         loaded = self._repository.get_confirmation_with_hash(confirmation_id)
         if loaded is None:
             raise ActionNotFoundError(confirmation_id)
         confirmation, stored_hash = loaded
-        proposal = self.get_proposal(confirmation.proposal_id)
+        if expected_proposal_id is not None and confirmation.proposal_id != expected_proposal_id:
+            raise ActionStateError("confirmation does not belong to the submitted proposal")
+        proposal = self.get_proposal(confirmation.proposal_id, expire_if_due=False)
+        if expected_profile_id is not None and proposal.profile_id != expected_profile_id:
+            raise ActionStateError("proposal does not belong to the active profile")
         now = self._clock.now()
-        if confirmation.confirmed_at is not None:
+        if confirmation.confirmed_at is not None or confirmation.consumed_at is not None:
             raise ActionStateError("confirmation has already been used")
         if confirmation.revoked_at is not None or confirmation.expires_at <= now:
             raise ActionStateError("confirmation has expired or been revoked")
-        if proposal.status != ProposalStatus.PENDING:
+        if proposal.status != ProposalStatus.PENDING or proposal.expires_at <= now:
             raise ActionStateError("proposal is no longer pending")
-        if current_state_hash != confirmation.state_hash:
+        if (
+            current_state_hash != confirmation.state_hash
+            or current_state_hash != proposal.state_hash
+        ):
             raise ActionStateError("target state has changed")
         if not compare_digest(sha256(token.encode()).hexdigest(), stored_hash):
             raise ActionStateError("confirmation token is invalid")
         updated = self._repository.confirm_confirmation(confirmation.id, timestamp=now)
-        proposal_updated = self._repository.set_proposal_status(
-            proposal.id, ProposalStatus.CONFIRMED, timestamp=now
-        )
-        if updated is None or proposal_updated is None:
-            raise ActionNotFoundError(confirmation_id)
+        if updated is None:
+            raise ActionStateError("proposal is no longer confirmable")
         self._audit(
             profile_id=proposal.profile_id,
             actor_id=actor_id,

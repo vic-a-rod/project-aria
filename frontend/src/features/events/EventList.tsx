@@ -1,3 +1,4 @@
+import { formatEventStart } from "./eventTiming";
 import type { CalendarEvent } from "./types";
 
 type EventListProps = {
@@ -6,16 +7,6 @@ type EventListProps = {
   onEdit: (event: CalendarEvent) => void;
   onDelete: (event: CalendarEvent) => void;
 };
-
-function eventTime(event: CalendarEvent): string {
-  if (event.all_day) {
-    return `${event.start_date} · all day`;
-  }
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(new Date(event.start_at ?? ""));
-}
 
 export function EventList({ events, pendingIds, onEdit, onDelete }: EventListProps) {
   return (
@@ -30,7 +21,7 @@ export function EventList({ events, pendingIds, onEdit, onDelete }: EventListPro
             <div className="event-copy">
               <strong>{event.title}</strong>
               <span>
-                {eventTime(event)}
+                {formatEventStart(event)}
                 {event.location ? ` · ${event.location}` : ""}
               </span>
               <small>

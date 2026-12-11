@@ -1,5 +1,5 @@
 import { FormEvent, useState } from "react";
-import { createEmptyTask, taskCategories } from "./taskDefaults";
+import { createEmptyTask, taskCategories, taskImportanceLevels } from "./taskDefaults";
 import type { NewTask } from "./types";
 
 type TaskFormProps = {
@@ -48,7 +48,7 @@ export function TaskForm({ saving, onCreate }: TaskFormProps) {
       </label>
 
       <label>
-        Due date
+        Finish by
         <input
           type="date"
           value={draft.due_date ?? ""}
@@ -59,7 +59,7 @@ export function TaskForm({ saving, onCreate }: TaskFormProps) {
 
       <div className="form-row">
         <label>
-          Minutes
+          Estimated time (minutes)
           <input
             type="number"
             min="5"
@@ -79,9 +79,9 @@ export function TaskForm({ saving, onCreate }: TaskFormProps) {
             onChange={(event) => setDraft({ ...draft, importance: Number(event.target.value) })}
             disabled={saving}
           >
-            {[1, 2, 3, 4, 5].map((value) => (
+            {taskImportanceLevels.map(({ value, label }) => (
               <option key={value} value={value}>
-                {value}
+                {label}
               </option>
             ))}
           </select>

@@ -82,17 +82,30 @@ class TaskService:
             tag=tag,
             completed=completed,
         )
-        views = [self._view(task) for task in tasks]
-        sorted_views = sorted(
-            views,
-            key=lambda item: self._sort_key(item, sort),
-            reverse=direction == SortDirection.DESC,
-        )
+        today = self._clock.today()
+        views = [self._view(task, today) for task in tasks]
+        if sort == TaskSort.PRIORITY:
+            sign = -1 if direction == SortDirection.DESC else 1
+            sorted_views = sorted(
+                views,
+                key=lambda view: (
+                    sign * view.priority.score,
+                    view.task.due_date is None,
+                    view.task.due_date or date.max,
+                    view.task.id,
+                ),
+            )
+        else:
+            sorted_views = sorted(
+                views,
+                key=lambda item: self._sort_key(item, sort),
+                reverse=direction == SortDirection.DESC,
+            )
         return sorted_views[offset : offset + limit]
 
     def create(self, task: NewTask) -> TaskView:
         created = self._repository.create(task, timestamp=self._clock.now())
-        return self._view(created)
+        return self._view(created, self._clock.today())
 
     def update(self, task_id: int, changes: dict[str, TaskFieldValue]) -> TaskView:
         timestamp = self._clock.now()
@@ -109,28 +122,27 @@ class TaskService:
         )
         if updated is None:
             raise TaskNotFoundError(task_id)
-        return self._view(updated)
+        return self._view(updated, self._clock.today())
 
     def delete(self, task_id: int) -> None:
         if not self._repository.delete(task_id):
             raise TaskNotFoundError(task_id)
 
-    def _view(self, task: Task) -> TaskView:
+    @staticmethod
+    def _view(task: Task, today: date) -> TaskView:
         priority = calculate_priority(
             importance=task.importance,
             due_date=task.due_date,
             estimated_minutes=task.estimated_minutes,
             is_completed=task.is_completed,
-            today=self._clock.today(),
+            today=today,
         )
         return TaskView(task=task, priority=priority)
 
     @staticmethod
     def _sort_key(view: TaskView, sort: TaskSort) -> tuple:
         task = view.task
-        if sort == TaskSort.PRIORITY:
-            value = view.priority.score
-        elif sort == TaskSort.DUE_DATE:
+        if sort == TaskSort.DUE_DATE:
             value = task.due_date.toordinal() if task.due_date else -1
         elif sort == TaskSort.CREATED_AT:
             value = task.created_at.timestamp()

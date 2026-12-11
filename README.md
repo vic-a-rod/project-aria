@@ -72,6 +72,75 @@ Developers can set `VITE_ENABLE_TESTER_CONSOLE=true` before starting the fronten
 show the local diagnostics panel. The flag only hides the panel from the normal demo
 interface and must not be treated as a security boundary.
 
+### Optional local model for Plan with Aria
+
+The deterministic assistant works with the model disabled, the default. The local
+model adds phrasing support for task creation and all-day event creation. Confirm
+the preview to save a change.
+
+After you provision a compatible Ollama runtime, run the standalone Ollama
+server in its own terminal with cloud features and
+inference request logging disabled:
+
+```powershell
+$env:OLLAMA_HOST = "127.0.0.1:11434"
+$env:OLLAMA_NO_CLOUD = "1"
+$env:OLLAMA_DEBUG_LOG_REQUESTS = "0"
+$env:OLLAMA_DEBUG = "0"
+$env:OLLAMA_NUM_PARALLEL = "1"
+ollama serve
+```
+
+Aria checks the cloud status before providing text to the runtime. This integration
+requires an Ollama release with the local `/api/status` endpoint, such as 0.40.20.
+The configured model must already be available locally. For a connectivity check:
+
+```powershell
+Invoke-RestMethod -Uri http://127.0.0.1:11434/api/status |
+  Select-Object -ExpandProperty cloud
+```
+
+The response should show `disabled = True`. With that server running, provision
+the exact model separately from another terminal:
+
+```powershell
+$env:OLLAMA_HOST = "127.0.0.1:11434"
+ollama pull qwen3:4b-instruct-2507-q4_K_M
+```
+
+Start Aria from a terminal with these settings, or put them in the backend's
+local `.env`. If Aria is already running, stop its existing launcher processes
+before starting it with the new settings:
+
+```powershell
+$env:ARIA_LOCAL_MODEL_ENABLED = "true"
+$env:ARIA_LOCAL_MODEL_NAME = "qwen3:4b-instruct-2507-q4_K_M"
+$env:ARIA_LOCAL_MODEL_TIMEOUT_SECONDS = "25"
+.\scripts\start-aria.ps1
+```
+
+With Aria running, request a fictional preview through its API:
+
+```powershell
+Invoke-RestMethod -Uri http://127.0.0.1:8000/api/assistant/messages `
+  -Method Post -ContentType "application/json" `
+  -Body '{"text":"I need to review the fictional syllabus; it takes 90 minutes for school."}'
+```
+
+Expect `requires_confirmation` and an Education task preview with 90 estimated
+minutes. Check the draft in the UI before confirming. When the runtime is unavailable,
+the same app continues to support the deterministic commands.
+
+To repeat the fictional end-to-end regression with the running local model,
+run the following from the repository root. The test uses a temporary database.
+
+```powershell
+$env:ARIA_TEST_LIVE_OLLAMA = "1"
+Push-Location backend
+try { .\.venv\Scripts\python.exe -m pytest -q tests/test_ollama_assistant.py -k live_qwen }
+finally { Pop-Location; Remove-Item Env:\ARIA_TEST_LIVE_OLLAMA }
+```
+
 ## Data and privacy
 
 Every clone starts empty. Aria does not ship with the maintainer's tasks, calendar,
@@ -93,4 +162,3 @@ boundary contributors must preserve.
 ## License
 
 Project Aria is available under the [MIT License](LICENSE).
-

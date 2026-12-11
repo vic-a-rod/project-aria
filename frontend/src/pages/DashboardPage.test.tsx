@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eventApi } from "../features/events/api";
+import type { CalendarEvent } from "../features/events/types";
 import { profileApi } from "../features/profiles/api";
 import { taskApi } from "../features/tasks/api";
 import type { Task } from "../features/tasks/types";
@@ -55,9 +56,40 @@ const fictionalTask: Task = {
   updated_at: "2029-12-01T12:00:00Z",
   priority: {
     score: 35,
-    reasons: ["Importance 3/5 contributes 30 points.", "A short task adds 5 quick-win points."],
+    reasons: [
+      "Importance: Needed (×1.6).",
+      "Deadline: Due in 42 days (×1.2).",
+      "Estimated time: 25 min to schedule across 43 days, including today (×1.01).",
+    ],
   },
 };
+
+const fictionalEvent: CalendarEvent = {
+  id: 1,
+  title: "Fictional planning session",
+  description: "",
+  kind: "event",
+  all_day: false,
+  start_at: "2040-03-09T19:00:00+02:00",
+  end_at: "2040-03-09T20:00:00+02:00",
+  start_date: null,
+  end_date: null,
+  time_zone: "Europe/Athens",
+  is_fixed: true,
+  blocks_time: true,
+  recurrence_rule: null,
+  recurrence_time_zone: null,
+  location: "",
+  calendar_name: "Aria",
+  source_type: "local",
+  source_reference: null,
+  created_at: "2040-03-08T12:00:00Z",
+  updated_at: "2040-03-08T12:00:00Z",
+};
+
+function taskPanelQueries() {
+  return within(screen.getByRole("region", { name: "Your responsibilities" }));
+}
 
 const mockedTaskApi = vi.mocked(taskApi);
 const mockedEventApi = vi.mocked(eventApi);
@@ -97,7 +129,96 @@ describe("DashboardPage", () => {
 
     expect(await screen.findByText("Your local workspace is ready.")).toBeInTheDocument();
     expect(screen.getByText(/empty schedule is valid/i)).toBeInTheDocument();
+    const nextUp = within(screen.getByRole("region", { name: "Next up" }));
+    expect(nextUp.getByText("No open tasks.")).toBeInTheDocument();
+    expect(await nextUp.findByText("No upcoming events.")).toBeInTheDocument();
     expect(screen.getByText(/no account, cloud sync, or AI service is required/i)).toBeInTheDocument();
+  });
+
+  it("shows the first open task and upcoming event above the full ordered lists", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2040-03-09T15:00:00Z"));
+    const earliestDue = { ...fictionalTask, title: "First fictional task" };
+    const laterDue = {
+      ...fictionalTask, id: 42, title: "Later fictional task", due_date: "2030-01-20",
+    };
+    const noDueDate = { ...fictionalTask, id: 43, title: "Undated fictional task", due_date: null };
+    const lowerPriority = {
+      ...fictionalTask,
+      id: 44,
+      title: "Lower priority fictional task",
+      due_date: "2030-01-10",
+      priority: { ...fictionalTask.priority, score: 25 },
+    };
+    const completed = {
+      ...fictionalTask,
+      id: 45,
+      title: "Completed fictional task",
+      is_completed: true,
+      priority: { ...fictionalTask.priority, score: 90 },
+    };
+    const pastEvent = {
+      ...fictionalEvent,
+      id: 2,
+      title: "Past fictional meeting",
+      start_at: "2040-03-09T12:00:00Z",
+      end_at: "2040-03-09T13:00:00Z",
+      time_zone: "UTC",
+    };
+    const laterEvent = {
+      ...fictionalEvent,
+      id: 3,
+      title: "Later fictional meeting",
+      start_at: "2040-03-09T18:00:00Z",
+      end_at: "2040-03-09T19:00:00Z",
+      time_zone: "UTC",
+    };
+    mockedTaskApi.list.mockResolvedValue([completed, noDueDate, laterDue, lowerPriority, earliestDue]);
+    mockedEventApi.list.mockResolvedValue([laterEvent, fictionalEvent, pastEvent]);
+
+    render(<DashboardPage />);
+
+    const nextUp = screen.getByRole("region", { name: "Next up" });
+    const taskPanel = screen.getByRole("region", { name: "Your responsibilities" });
+    const eventPanel = screen.getByRole("region", { name: "Calendar events" });
+    expect(nextUp.compareDocumentPosition(taskPanel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(nextUp.compareDocumentPosition(eventPanel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await within(nextUp).findByText(earliestDue.title)).toBeInTheDocument();
+    expect(await within(nextUp).findByText(fictionalEvent.title)).toBeInTheDocument();
+    expect(within(nextUp).getByText(/Priority 35/)).toHaveTextContent("Due 2030-01-15");
+    expect(within(nextUp).queryByText(pastEvent.title)).not.toBeInTheDocument();
+    expect(within(taskPanel).getAllByRole("listitem").map((row) => row.querySelector("strong")?.textContent))
+      .toEqual([earliestDue, laterDue, noDueDate, lowerPriority, completed].map((task) => task.title));
+    expect(within(eventPanel).getAllByRole("listitem").map((row) => row.querySelector("strong")?.textContent))
+      .toEqual([pastEvent, fictionalEvent, laterEvent].map((event) => event.title));
+  });
+
+  it("includes an all-day event starting today and skips one that already ended", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(new Date(2040, 2, 9, 12).getTime());
+    const todayEvent = {
+      ...fictionalEvent,
+      title: "Fictional all-day workshop",
+      all_day: true,
+      start_at: null,
+      end_at: null,
+      start_date: "2040-03-09",
+      end_date: "2040-03-10",
+    };
+    const yesterdayEvent = {
+      ...todayEvent,
+      id: 2,
+      title: "Yesterday’s fictional workshop",
+      start_date: "2040-03-08",
+      end_date: "2040-03-09",
+    };
+    mockedTaskApi.list.mockResolvedValue([]);
+    mockedEventApi.list.mockResolvedValue([yesterdayEvent, todayEvent]);
+
+    render(<DashboardPage />);
+
+    const nextUp = within(screen.getByRole("region", { name: "Next up" }));
+    expect(await nextUp.findByText(todayEvent.title)).toBeInTheDocument();
+    expect(nextUp.getByText("2040-03-09 · all day")).toBeInTheDocument();
+    expect(nextUp.queryByText(yesterdayEvent.title)).not.toBeInTheDocument();
   });
 
   it("reloads tasks after an assistant task mutation succeeds", async () => {
@@ -112,7 +233,7 @@ describe("DashboardPage", () => {
       new CustomEvent(ASSISTANT_DATA_CHANGED_EVENT, { detail: "tasks.create" }),
     );
 
-    expect(await screen.findByText(fictionalTask.title)).toBeInTheDocument();
+    expect(await taskPanelQueries().findByText(fictionalTask.title)).toBeInTheDocument();
     expect(mockedTaskApi.list).toHaveBeenCalledTimes(2);
   });
 
@@ -153,9 +274,15 @@ describe("DashboardPage", () => {
 
     await user.type(titleInput, `  ${fictionalTask.title}  `);
     await user.selectOptions(quickCapture.getByLabelText("Category"), fictionalTask.category);
-    await user.clear(quickCapture.getByLabelText("Minutes"));
+    const importance = quickCapture.getByRole("combobox", { name: "Importance" });
+    expect(within(importance).getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "Optional", "Suggested", "Needed", "Required", "Highest",
+    ]);
+    expect(importance).toHaveDisplayValue("Needed");
+    await user.selectOptions(importance, "Required");
+    await user.clear(quickCapture.getByLabelText("Estimated time (minutes)"));
     await user.type(
-      quickCapture.getByLabelText("Minutes"),
+      quickCapture.getByLabelText("Estimated time (minutes)"),
       String(fictionalTask.estimated_minutes),
     );
     await user.click(quickCapture.getByRole("button", { name: "Add to Aria" }));
@@ -166,10 +293,11 @@ describe("DashboardPage", () => {
           title: fictionalTask.title,
           category: fictionalTask.category,
           estimated_minutes: fictionalTask.estimated_minutes,
+          importance: 4,
         }),
       ),
     );
-    expect(await screen.findByText(fictionalTask.title)).toBeInTheDocument();
+    expect(await taskPanelQueries().findByText(fictionalTask.title)).toBeInTheDocument();
     expect(screen.getByLabelText(`Priority score ${fictionalTask.priority.score}`)).toBeInTheDocument();
     expect(screen.getByLabelText("What needs doing?")).toHaveValue("");
   });
@@ -188,11 +316,17 @@ describe("DashboardPage", () => {
 
     render(<DashboardPage />);
 
-    const taskTitle = await screen.findByText(fictionalTask.title);
+    const taskTitle = await taskPanelQueries().findByText(fictionalTask.title);
     const taskRow = taskTitle.closest("li");
     expect(taskRow).not.toBeNull();
     expect(taskRow).toHaveTextContent(`${fictionalTask.category} · 25 min`);
-    expect(within(taskRow!).getByText("Why this priority?")).toBeInTheDocument();
+    const explanation = within(taskRow!).getByText("Why this priority?");
+    await user.click(explanation);
+    expect(Array.from(explanation.parentElement!.querySelectorAll("p"), (row) => row.textContent))
+      .toEqual([
+        "These three factors multiply together to set the priority score.",
+        ...fictionalTask.priority.reasons,
+      ]);
 
     await user.click(screen.getByRole("button", { name: `Complete ${fictionalTask.title}` }));
 
@@ -245,7 +379,7 @@ describe("DashboardPage", () => {
     mockedTaskApi.update.mockResolvedValue(updatedTask);
 
     render(<DashboardPage />);
-    await screen.findByText(detailedTask.title);
+    await taskPanelQueries().findByText(detailedTask.title);
 
     await user.click(
       screen.getByRole("button", { name: `Edit ${detailedTask.title}` }),
@@ -257,7 +391,8 @@ describe("DashboardPage", () => {
     expect(editor.getByLabelText("Description")).toHaveValue(detailedTask.description);
     expect(editor.getByLabelText("Project")).toHaveValue(detailedTask.project);
     expect(editor.getByLabelText("Start date")).toHaveValue(detailedTask.start_date);
-    expect(editor.getByLabelText("Due date")).toHaveValue(detailedTask.due_date);
+    expect(editor.getByLabelText("Finish by")).toHaveValue(detailedTask.due_date);
+    expect(editor.getByLabelText("Importance")).toHaveDisplayValue("Needed");
     expect(editor.getByLabelText("Recurrence rule")).toHaveValue(detailedTask.recurrence);
     expect(editor.getByLabelText("Recurrence time zone")).toHaveValue(
       detailedTask.recurrence_time_zone,
@@ -276,11 +411,11 @@ describe("DashboardPage", () => {
     await user.type(editor.getByLabelText("Tags (comma separated)"), "fictional, planning");
     await user.clear(editor.getByLabelText("Start date"));
     await user.type(editor.getByLabelText("Start date"), updatedTask.start_date!);
-    await user.clear(editor.getByLabelText("Due date"));
-    await user.type(editor.getByLabelText("Due date"), updatedTask.due_date!);
-    await user.clear(editor.getByLabelText("Estimated minutes"));
-    await user.type(editor.getByLabelText("Estimated minutes"), "60");
-    await user.selectOptions(editor.getByLabelText("Importance"), "5");
+    await user.clear(editor.getByLabelText("Finish by"));
+    await user.type(editor.getByLabelText("Finish by"), updatedTask.due_date!);
+    await user.clear(editor.getByLabelText("Estimated time (minutes)"));
+    await user.type(editor.getByLabelText("Estimated time (minutes)"), "60");
+    await user.selectOptions(editor.getByLabelText("Importance"), "Highest");
     await user.clear(editor.getByLabelText("Recurrence rule"));
     await user.type(editor.getByLabelText("Recurrence rule"), updatedTask.recurrence!);
     await user.clear(editor.getByLabelText("Recurrence time zone"));
@@ -316,7 +451,7 @@ describe("DashboardPage", () => {
       ),
     );
     expect(screen.queryByRole("dialog", { name: "Edit task" })).not.toBeInTheDocument();
-    expect(await screen.findByText(updatedTask.title)).toBeInTheDocument();
+    expect(await taskPanelQueries().findByText(updatedTask.title)).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("Task changes saved locally");
     expect(within(screen.getByLabelText("Task overview")).getByText("open tasks").closest("article"))
       .toHaveTextContent("0open tasks");
@@ -327,7 +462,7 @@ describe("DashboardPage", () => {
     mockedTaskApi.list.mockResolvedValue([fictionalTask]);
 
     render(<DashboardPage />);
-    await screen.findByText(fictionalTask.title);
+    await taskPanelQueries().findByText(fictionalTask.title);
     const editButton = screen.getByRole("button", { name: `Edit ${fictionalTask.title}` });
 
     await user.click(editButton);
@@ -338,7 +473,7 @@ describe("DashboardPage", () => {
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(mockedTaskApi.update).not.toHaveBeenCalled();
-    expect(screen.getByText(fictionalTask.title)).toBeInTheDocument();
+    expect(taskPanelQueries().getByText(fictionalTask.title)).toBeInTheDocument();
     await waitFor(() => expect(editButton).toHaveFocus());
   });
 
@@ -348,7 +483,7 @@ describe("DashboardPage", () => {
     mockedTaskApi.remove.mockResolvedValue(undefined);
 
     render(<DashboardPage />);
-    await screen.findByText(fictionalTask.title);
+    await taskPanelQueries().findByText(fictionalTask.title);
     const deleteButton = screen.getByRole("button", {
       name: `Delete ${fictionalTask.title}`,
     });
@@ -360,7 +495,7 @@ describe("DashboardPage", () => {
 
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(mockedTaskApi.remove).not.toHaveBeenCalled();
-    expect(screen.getByText(fictionalTask.title)).toBeInTheDocument();
+    expect(taskPanelQueries().getByText(fictionalTask.title)).toBeInTheDocument();
     await waitFor(() => expect(deleteButton).toHaveFocus());
 
     await user.click(deleteButton);
@@ -369,7 +504,7 @@ describe("DashboardPage", () => {
     );
 
     await waitFor(() => expect(mockedTaskApi.remove).toHaveBeenCalledWith(fictionalTask.id));
-    expect(screen.queryByText(fictionalTask.title)).not.toBeInTheDocument();
+    expect(taskPanelQueries().queryByText(fictionalTask.title)).not.toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("Task deleted");
     expect(screen.getByText("Your responsibilities")).toHaveFocus();
   });
@@ -381,7 +516,7 @@ describe("DashboardPage", () => {
     mockedTaskApi.remove.mockRejectedValue(new Error("Aria API returned 503"));
 
     render(<DashboardPage />);
-    await screen.findByText(fictionalTask.title);
+    await taskPanelQueries().findByText(fictionalTask.title);
 
     await user.click(screen.getByRole("button", { name: `Edit ${fictionalTask.title}` }));
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Save changes" }));
@@ -398,7 +533,7 @@ describe("DashboardPage", () => {
     expect(await within(confirmation).findByRole("alert")).toHaveTextContent(
       "could not delete that task",
     );
-    expect(screen.getByText(fictionalTask.title)).toBeInTheDocument();
+    expect(taskPanelQueries().getByText(fictionalTask.title)).toBeInTheDocument();
   });
 
   it("searches task metadata and combines category and completion filters", async () => {
@@ -430,7 +565,7 @@ describe("DashboardPage", () => {
     ]);
 
     render(<DashboardPage />);
-    await screen.findByText(fictionalTask.title);
+    await taskPanelQueries().findByText(fictionalTask.title);
     const taskPanel = screen.getByText("Your responsibilities").closest<HTMLElement>(".task-panel");
     expect(taskPanel).not.toBeNull();
     const taskControls = within(taskPanel!);
@@ -438,14 +573,14 @@ describe("DashboardPage", () => {
     expect(screen.getByText("Showing 3 of 3 tasks")).toBeInTheDocument();
     await user.type(taskControls.getByLabelText("Search tasks"), "project comet");
 
-    expect(screen.queryByText(fictionalTask.title)).not.toBeInTheDocument();
-    expect(screen.getByText(completedCareerTask.title)).toBeInTheDocument();
-    expect(screen.getByText(openCareerTask.title)).toBeInTheDocument();
+    expect(taskPanelQueries().queryByText(fictionalTask.title)).not.toBeInTheDocument();
+    expect(taskPanelQueries().getByText(completedCareerTask.title)).toBeInTheDocument();
+    expect(taskPanelQueries().getByText(openCareerTask.title)).toBeInTheDocument();
     expect(screen.getByText("Showing 2 of 3 tasks")).toBeInTheDocument();
 
     await user.selectOptions(taskControls.getByLabelText("Status"), "completed");
-    expect(screen.getByText(completedCareerTask.title)).toBeInTheDocument();
-    expect(screen.queryByText(openCareerTask.title)).not.toBeInTheDocument();
+    expect(taskPanelQueries().getByText(completedCareerTask.title)).toBeInTheDocument();
+    expect(taskPanelQueries().queryByText(openCareerTask.title)).not.toBeInTheDocument();
     expect(screen.getByText("Showing 1 of 3 tasks")).toBeInTheDocument();
 
     await user.selectOptions(taskControls.getByLabelText("Category"), "Education");
