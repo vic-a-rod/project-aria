@@ -327,14 +327,14 @@ def test_timed_event_preview_and_confirmation(
             client, f"I need to remember to attend the fictional celebration on {date_text} "
             f"{time_text}.", time_zone="America/Phoenix",
         ).raise_for_status().json()
-        for field, reply in answers:
+        for field_name, reply in answers:
             assert result["status"] == "needs_clarification"
-            assert result["clarification"]["field"] == field
+            assert result["clarification"]["field"] == field_name
             result = send(
                 client, reply, time_zone="America/Phoenix",
                 follow_up={
                     "request_text": result["data"]["request_text"],
-                    "field": field,
+                    "field": field_name,
                     "draft": result["data"]["model_draft"],
                 },
             ).raise_for_status().json()
