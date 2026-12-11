@@ -407,6 +407,14 @@ details p { margin: 6px 0; }
 
 .add-panel form { display: grid; gap: 15px; margin-top: 22px; }
 .event-form .primary { margin-top: 2px; }
+.event-form .dialog-fields { grid-template-columns: minmax(0, 1fr); }
+.event-form .form-row {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+}
+.event-form .event-timing-row {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+}
+.event-form :is(input, select) { min-inline-size: 0; }
 .field-hint { color: #71807b; font-weight: 500; }
 label {
   display: grid;

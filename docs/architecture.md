@@ -72,7 +72,9 @@ without a model; the bounded language-model adapter remains the path for the ful
 Version 1 command catalog.
 
 With the opt-in local model, the creation interpreter returns a strict task or
-all-day event draft, a missing-field clarification, or an unsupported result.
+event draft, a missing-field clarification, or an unsupported result. For timed
+events, Aria reads both times from the user's message or clarification and resolves
+them on the same date in the request's local time zone.
 Aria validates and normalizes drafts, then builds the same command envelope for
 the preview dispatcher. In model-backed clarifications, `data.model_draft`
 contains the validated fields needed for the next turn. The composer sends

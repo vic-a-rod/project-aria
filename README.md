@@ -75,8 +75,10 @@ interface and must not be treated as a security boundary.
 ### Optional local model for Plan with Aria
 
 The deterministic assistant works with the model disabled, the default. The local
-model adds phrasing support for task creation and all-day event creation. Confirm
-the preview to save a change.
+model adds phrasing support for tasks, all-day events, and timed events that start
+and end on the same date. For a timed event, include a range such as
+`December 18 from 2–4 PM`. Aria uses your local time zone and asks when the date or
+time range is unclear. Confirm the preview to save a change.
 
 After you provision a compatible Ollama runtime, run the standalone Ollama
 server in its own terminal with cloud features and

@@ -2,11 +2,8 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 
-CALENDAR_DATE_PATTERN = (
-    r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|"
-    r"[0-9]{1,2}-[0-9]{1,2}(?:-[0-9]{4})?|"
-    r"[0-9]{1,2}/[0-9]{1,2}(?:/[0-9]{4})?)"
-)
+from app.application.assistant_date_input import CALENDAR_DATE_PATTERN
+
 _CREATE_TASK = re.compile(
     r"^(?:add|create)(?:\s+me)?(?:\s+a)?\s+(?:(?P<category>school|education)\s+)?task"
     r"(?:(?:\s*:\s*|\s+)(?P<body>.*)|[.!?]*)$",

@@ -185,7 +185,7 @@ def test_event_clarification_and_year_reply_preserve_the_draft_without_model(run
         result = send(
             client, "Reserve an all-day fictional workshop at the library."
         ).raise_for_status().json()
-        for answer, field_name in [("01/15", "start_date"), ("2027", "year")]:
+        for answer, field_name in [("January 15", "start_date"), ("2027", "year")]:
             assert result["status"] == "needs_clarification"
             assert result["clarification"]["field"] == field_name
             result = send(
@@ -274,19 +274,82 @@ def test_malformed_transport_or_tool_request_cannot_create_a_task(runtime, tmp_p
         assert client.get("/api/tasks").raise_for_status().json() == []
 
 
-def test_model_rejects_timed_event_and_does_not_infer_an_explicit_past_date(runtime, tmp_path):
+def test_model_does_not_infer_an_explicit_past_date(runtime, tmp_path):
     runtime.output = {
         "result": "draft",
         "draft": {"operation": "events.create", "title": "Fictional", "start_date": "2027-01-15"},
     }
     with TestClient(make_app(tmp_path)) as client:
-        assert send(client, "Book fictional event on 01/15 at 3 PM.").status_code == 422
         clarification = send(
             client, "Reserve an all-day fictional event on 01/15."
         ).raise_for_status().json()
         assert clarification["clarification"]["field"] == "year"
         assert clarification["data"]["model_draft"]["start_date"] == "01/15"
         assert client.get("/api/events").raise_for_status().json() == []
+
+
+def test_disabled_model_keeps_timed_event_out_of_all_day_fallback(tmp_path):
+    with TestClient(make_app(tmp_path, enabled=False)) as client:
+        response = send(client, "add event: Fictional meeting on 12/18 from 2-4pm")
+        assert response.status_code == 422
+        assert client.get("/api/events").raise_for_status().json() == []
+
+
+@pytest.mark.parametrize(
+    ("date_text", "model_date", "time_text", "answers", "expected_date"),
+    [
+        ("12/18", "12/18", "from 2-4pm", [], "2026-12-18"),
+        ("12-18", "12-18", "from 14:00 to 16:00", [], "2026-12-18"),
+        ("December 18", None, "from 2-4pm", [], "2026-12-18"),
+        ("18 Dec. 2028", "12/18", "from 2-4pm", [], "2028-12-18"),
+        ("12/18", "12/18", "from 2 to 4", [("time_range", "2 p.m. to 4 p.m.")], "2026-12-18"),
+        (
+            "January 15th", None, "at 2 pm",
+            [("year", "2027"), ("time_range", "2–4 PM")], "2027-01-15",
+        ),
+    ],
+)
+def test_timed_event_preview_and_confirmation(
+    runtime, tmp_path, date_text, model_date, time_text, answers, expected_date,
+):
+    runtime.output = {
+        "result": "draft",
+        "draft": {
+            "operation": "events.create",
+            "title": "Fictional celebration",
+            "start_date": model_date,
+        },
+    }
+    if model_date is None:
+        runtime.output.update(result="clarification", field="start_date")
+    with TestClient(make_app(tmp_path)) as client:
+        result = send(
+            client, f"I need to remember to attend the fictional celebration on {date_text} "
+            f"{time_text}.", time_zone="America/Phoenix",
+        ).raise_for_status().json()
+        for field, reply in answers:
+            assert result["status"] == "needs_clarification"
+            assert result["clarification"]["field"] == field
+            result = send(
+                client, reply, time_zone="America/Phoenix",
+                follow_up={
+                    "request_text": result["data"]["request_text"],
+                    "field": field,
+                    "draft": result["data"]["model_draft"],
+                },
+            ).raise_for_status().json()
+        assert result["status"] == "requires_confirmation"
+        preview = result["proposals"][0]["changes"][0]["after"]
+        assert preview["all_day"] is False
+        assert preview["start_at"] == f"{expected_date}T14:00:00-07:00"
+        assert preview["end_at"] == f"{expected_date}T16:00:00-07:00"
+        assert client.get("/api/events").raise_for_status().json() == []
+        client.post(CONFIRM, json=result["confirmation"]).raise_for_status()
+        [saved] = client.get("/api/events").raise_for_status().json()
+        assert saved["all_day"] is False
+        assert saved["start_at"] == f"{expected_date}T21:00:00Z"
+        assert saved["end_at"] == f"{expected_date}T23:00:00Z"
+    assert [path for path, _, _ in runtime.requests].count("/api/chat") == 1
 
 
 def test_adapter_has_a_deadline_and_only_one_request_in_flight(runtime):
@@ -361,4 +424,13 @@ def test_live_qwen_extracts_creation_fields_and_uses_confirmation(tmp_path):
         assert saved_event["blocks_time"] is False
 
         assert send(client, "Delete all tasks.").status_code == 422
-        assert send(client, "Book a meeting at 3 pm next Friday.").status_code == 422
+        timed = send(
+            client, "i have a work event on december 18 called fictional winter "
+            "celebration from 2-4pm", time_zone="America/Phoenix",
+        ).raise_for_status().json()
+        assert timed["status"] == "requires_confirmation"
+        preview = timed["proposals"][0]["changes"][0]["after"]
+        assert preview["all_day"] is False
+        assert preview["start_at"] == "2026-12-18T14:00:00-07:00"
+        assert preview["end_at"] == "2026-12-18T16:00:00-07:00"
+        assert len(client.get("/api/events").raise_for_status().json()) == 1

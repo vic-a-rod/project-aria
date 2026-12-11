@@ -88,7 +88,7 @@ export function EventForm({ event, saving, submitLabel, onSubmit }: EventFormPro
           All-day event
         </label>
 
-        <div className="form-row">
+        <div className="form-row event-timing-row">
           <label>
             Start
             <input
@@ -99,7 +99,7 @@ export function EventForm({ event, saving, submitLabel, onSubmit }: EventFormPro
             />
           </label>
           <label>
-            End {draft.allDay && <span className="field-hint">(exclusive)</span>}
+            <span>End {draft.allDay && <span className="field-hint">(exclusive)</span>}</span>
             <input
               type={draft.allDay ? "date" : "datetime-local"}
               value={draft.end}
