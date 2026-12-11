@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { CalendarEvent } from "../events/types";
 import { compareTaskPriority } from "../tasks/taskPriorityOrder";
 import type { Task } from "../tasks/types";
@@ -51,13 +52,20 @@ function eventTime(event: CalendarEvent): string {
   }).format(new Date(event.start_at));
 }
 
-function sevenDays(start: string): string[] {
-  const anchor = new Date(`${start}T12:00:00`);
-  return Array.from({ length: 7 }, (_, index) => {
-    const day = new Date(anchor);
-    day.setDate(anchor.getDate() + index);
-    return localDateKey(day);
+function shiftDate(date: string, days: number): string {
+  const value = new Date(`${date}T12:00:00`);
+  value.setDate(value.getDate() + days);
+  return localDateKey(value);
+}
+
+function rangeLabel(start: string, end: string): string {
+  const format = new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
   });
+  const first = new Date(`${start}T12:00:00`);
+  return start === end ? format.format(first) : format.formatRange(first, new Date(`${end}T12:00:00`));
 }
 
 function dayLabel(date: string, today: string): { weekday: string; date: string } {
@@ -75,6 +83,7 @@ function dayLabel(date: string, today: string): { weekday: string; date: string 
 
 function itemsForDay(
   date: string,
+  today: string,
   tasks: Task[],
   events: CalendarEvent[],
 ): AgendaItem[] {
@@ -98,7 +107,7 @@ function itemsForDay(
       id: `task-${task.id}`,
       type: "task",
       title: task.title,
-      meta: `Due today · priority ${task.priority.score} · ${task.estimated_minutes} min`,
+      meta: `${date === today ? "Due today" : "Due"} · priority ${task.priority.score} · ${task.estimated_minutes} min`,
     }));
   return [...eventItems, ...taskItems];
 }
@@ -110,34 +119,55 @@ export function WeeklyAgenda({
   error = "",
   today = localDateKey(new Date()),
 }: WeeklyAgendaProps) {
-  const days = sevenDays(today);
-  const itemCount = days.reduce(
-    (count, day) => count + itemsForDay(day, tasks, events).length,
-    0,
-  );
+  const [view, setView] = useState<"day" | "week">("week");
+  const [selectedStart, setSelectedStart] = useState<string | null>(null);
+  const start = selectedStart ?? today;
+  const span = view === "week" ? 7 : 1;
+  const end = shiftDate(start, span - 1);
+  const days = Array.from({ length: span }, (_, index) => {
+    const date = shiftDate(start, index);
+    return { date, items: itemsForDay(date, today, tasks, events) };
+  });
+  const itemCount = days.reduce((count, { items }) => count + items.length, 0);
+
+  function move(direction: -1 | 1) {
+    const target = shiftDate(start, direction * span);
+    setSelectedStart(target === today ? null : target);
+  }
 
   return (
     <section className="panel weekly-agenda" aria-labelledby="weekly-agenda-title">
       <div className="panel-heading">
         <div>
-          <p className="eyebrow">Next seven days</p>
-          <h2 id="weekly-agenda-title">Weekly agenda</h2>
+          <p className="eyebrow" aria-live="polite">{rangeLabel(start, end)}</p>
+          <h2 id="weekly-agenda-title">{view === "week" ? "Weekly agenda" : "Daily agenda"}</h2>
         </div>
         <span className="count-badge" aria-label={`${itemCount} scheduled items`}>
           {itemCount}
         </span>
       </div>
 
+      <div className="agenda-controls">
+        <div role="group" aria-label="Agenda view">
+          <button type="button" aria-pressed={view === "day"} onClick={() => setView("day")}>Day</button>
+          <button type="button" aria-pressed={view === "week"} onClick={() => setView("week")}>Week</button>
+        </div>
+        <div role="group" aria-label="Agenda date navigation">
+          <button type="button" onClick={() => move(-1)}>Previous {view}</button>
+          <button type="button" onClick={() => setSelectedStart(null)}>Go to today</button>
+          <button type="button" onClick={() => move(1)}>Next {view}</button>
+        </div>
+      </div>
+
       {error && <p className="agenda-error" role="alert">{error}</p>}
       {loading ? (
         <p className="empty" role="status">Building your local agenda…</p>
       ) : (
-        <ol className="agenda-days">
-          {days.map((day) => {
-            const label = dayLabel(day, today);
-            const items = itemsForDay(day, tasks, events);
+        <ol className={view === "day" ? "agenda-days agenda-single-day" : "agenda-days"} key={start}>
+          {days.map(({ date, items }) => {
+            const label = dayLabel(date, today);
             return (
-              <li className={day === today ? "agenda-day agenda-today" : "agenda-day"} key={day}>
+              <li className={date === today ? "agenda-day agenda-today" : "agenda-day"} key={date}>
                 <header>
                   <strong>{label.weekday}</strong>
                   <span>{label.date}</span>

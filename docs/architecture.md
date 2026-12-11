@@ -94,17 +94,18 @@ confirmations never publish that signal.
 
 ## Weekly agenda presentation
 
-The dashboard derives a read-only seven-day agenda from the task and event
+The dashboard derives a read-only day or rolling seven-day agenda from the task and event
 collections already loaded for the active local profile. It does not issue duplicate
 API requests or persist a second calendar representation. Incomplete tasks appear on
 their due dates in deterministic priority order; saved events appear on their local
 calendar date using each event's explicit IANA time zone. Completed tasks and records
-outside the seven-day window remain outside the view.
+outside the selected dates remain outside the view. Previous and next move by the selected
+view's span. Go to today starts the selected view from the current local date.
 
 The agenda treats empty days and a wholly empty week as valid unallocated time. Task
 and event CRUD state flows into the view immediately, and profile switching continues
 to reload through the existing feature hooks. Recurrence expansion, free-time blocks,
-conflicts, and alternative calendar ranges remain later V1-U03 slices backed by the
+conflicts, monthly and custom ranges remain later V1-U03 slices backed by the
 deterministic engines.
 
 ## Task organization domain
