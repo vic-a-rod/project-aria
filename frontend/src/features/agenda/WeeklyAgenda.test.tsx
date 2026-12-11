@@ -174,6 +174,64 @@ describe("WeeklyAgenda", () => {
     expect(screen.getByText(/Unallocated time is a valid plan/i)).toBeInTheDocument();
   });
 
+  it("navigates months and shows the selected date's saved items", async () => {
+    const user = userEvent.setup();
+    render(
+      <WeeklyAgenda
+        today="2032-01-31"
+        loading={false}
+        tasks={[
+          fictionalTask({ due_date: "2032-01-31" }),
+          fictionalTask({ id: 42, title: "Fictional leap-day deadline", due_date: "2032-02-29" }),
+          fictionalTask({
+            id: 43, title: "Completed fictional task", due_date: "2032-02-29", is_completed: true,
+          }),
+        ]}
+        events={[
+          fictionalEvent({
+            id: 8, title: "Fictional convention", all_day: true,
+            start_date: "2032-02-28", end_date: "2032-03-02", start_at: null, end_at: null,
+          }),
+          fictionalEvent({
+            id: 9, title: "Fictional late appointment",
+            start_at: "2032-02-29T05:00:00Z", end_at: "2032-02-29T07:00:00Z",
+          }),
+        ]}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Month" }));
+    expect(screen.getByRole("heading", { name: "Monthly calendar" })).toBeInTheDocument();
+    const currentDay = screen.getByRole("button", { name: /January 31, 2032, 1 item/ });
+    expect(currentDay).toHaveAttribute("aria-current", "date");
+    expect(currentDay).toHaveAttribute("aria-pressed", "true");
+    await user.click(currentDay);
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("button", { name: /February 1, 2032/, pressed: true })).toHaveFocus();
+
+    const february = within(screen.getByRole("group", { name: "February 2032" }));
+    expect(february.getAllByRole("button")).toHaveLength(29);
+    const selected = () => within(screen.getByRole("list", { name: "Selected day agenda" }));
+    await user.click(february.getByRole("button", { name: /February 28, 2032, 2 items/ }));
+    expect(selected().getByText("Fictional late appointment")).toBeInTheDocument();
+
+    await user.click(february.getByRole("button", { name: /February 29, 2032, 2 items/ }));
+    expect(selected().getByText("Fictional leap-day deadline")).toBeInTheDocument();
+    expect(selected().getByText("Fictional convention")).toBeInTheDocument();
+    expect(selected().queryByText("Fictional late appointment")).not.toBeInTheDocument();
+    expect(selected().queryByText("Completed fictional task")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("3 scheduled items")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Next month" }));
+    expect(selected().getByText("Fictional convention")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /March 2, 2032, 0 items/ }));
+    expect(selected().queryByText("Fictional convention")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Previous month" }));
+    expect(screen.getByRole("group", { name: "February 2032" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Go to today" }));
+    expect(screen.getByRole("button", { name: /January 31, 2032/, pressed: true })).toBeInTheDocument();
+  });
+
   it("announces loading and upstream API errors", () => {
     const { rerender } = render(
       <WeeklyAgenda today="2030-01-15" loading tasks={[]} events={[]} />,

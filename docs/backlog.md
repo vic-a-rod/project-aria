@@ -230,7 +230,7 @@ workflows with pending/success/error feedback and keyboard operation.
 
 ### V1-U03 — Calendar and workload views
 
-Status: in progress — profile-aware day and rolling seven-day views with date navigation
+Status: in progress — profile-aware day, rolling week, and month views with date navigation
 
 Add daily, weekly, monthly, custom-range, free-time, conflict, and workload views that
 consume deterministic backend results.

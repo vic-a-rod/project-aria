@@ -1,7 +1,9 @@
 import { useState } from "react";
+import { eventStartTime } from "../events/eventTiming";
 import type { CalendarEvent } from "../events/types";
 import { compareTaskPriority } from "../tasks/taskPriorityOrder";
 import type { Task } from "../tasks/types";
+import { MonthCalendar } from "./MonthCalendar";
 
 interface WeeklyAgendaProps {
   tasks: Task[];
@@ -25,22 +27,32 @@ function localDateKey(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
-function dateInTimeZone(instant: string, timeZone: string): string {
+function dateInTimeZone(instant: Date, timeZone: string): string {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).formatToParts(new Date(instant));
+  }).formatToParts(instant);
   const value = (type: Intl.DateTimeFormatPartTypes) =>
     parts.find((part) => part.type === type)?.value ?? "";
   return `${value("year")}-${value("month")}-${value("day")}`;
 }
 
-function eventDate(event: CalendarEvent): string | null {
-  if (event.all_day) return event.start_date;
+function eventDates(event: CalendarEvent): { first: string; last: string } | null {
+  if (event.all_day) {
+    if (!event.start_date) return null;
+    return {
+      first: event.start_date,
+      last: event.end_date ? shiftDate(event.end_date, -1) : event.start_date,
+    };
+  }
   if (!event.start_at) return null;
-  return dateInTimeZone(event.start_at, event.time_zone);
+  const first = dateInTimeZone(new Date(event.start_at), event.time_zone);
+  const last = event.end_at
+    ? dateInTimeZone(new Date(Date.parse(event.end_at) - 1), event.time_zone)
+    : first;
+  return { first, last };
 }
 
 function eventTime(event: CalendarEvent): string {
@@ -55,6 +67,12 @@ function eventTime(event: CalendarEvent): string {
 function shiftDate(date: string, days: number): string {
   const value = new Date(`${date}T12:00:00`);
   value.setDate(value.getDate() + days);
+  return localDateKey(value);
+}
+
+function monthStart(date: string, offset = 0): string {
+  const value = new Date(`${date}T12:00:00`);
+  value.setMonth(value.getMonth() + offset, 1);
   return localDateKey(value);
 }
 
@@ -81,35 +99,47 @@ function dayLabel(date: string, today: string): { weekday: string; date: string 
   };
 }
 
-function itemsForDay(
-  date: string,
+function agendaDays(
+  start: string,
+  span: number,
   today: string,
   tasks: Task[],
   events: CalendarEvent[],
-): AgendaItem[] {
-  const eventItems: AgendaItem[] = events
-    .filter((event) => eventDate(event) === date)
-    .sort((left, right) =>
-      Number(right.all_day) - Number(left.all_day) ||
-      (left.start_at ?? "").localeCompare(right.start_at ?? "") ||
-      left.id - right.id,
-    )
-    .map((event) => ({
-      id: `event-${event.id}`,
-      type: "event",
-      title: event.title,
-      meta: `${eventTime(event)} · ${event.kind}${event.location ? ` · ${event.location}` : ""}`,
-    }));
-  const taskItems: AgendaItem[] = tasks
-    .filter((task) => !task.is_completed && task.due_date === date)
-    .sort(compareTaskPriority)
-    .map((task) => ({
-      id: `task-${task.id}`,
-      type: "task",
-      title: task.title,
-      meta: `${date === today ? "Due today" : "Due"} · priority ${task.priority.score} · ${task.estimated_minutes} min`,
-    }));
-  return [...eventItems, ...taskItems];
+) {
+  const datedEvents = [...events].sort((left, right) =>
+    Number(right.all_day) - Number(left.all_day) ||
+    eventStartTime(left) - eventStartTime(right) ||
+    left.id - right.id,
+  ).flatMap((event) => {
+    const dates = eventDates(event);
+    return dates ? [{ event, dates, time: eventTime(event) }] : [];
+  });
+  const openTasks = tasks.filter((task) => !task.is_completed).sort(compareTaskPriority);
+
+  return Array.from({ length: span }, (_, index) => {
+    const date = shiftDate(start, index);
+    const items: AgendaItem[] = [];
+    for (const { event, dates, time } of datedEvents) {
+      if (date < dates.first || date > dates.last) continue;
+      const timing = event.all_day || date === dates.first ? time : "Continues";
+      items.push({
+        id: `event-${event.id}`,
+        type: "event",
+        title: event.title,
+        meta: `${timing} · ${event.kind}${event.location ? ` · ${event.location}` : ""}`,
+      });
+    }
+    for (const task of openTasks) {
+      if (task.due_date !== date) continue;
+      items.push({
+        id: `task-${task.id}`,
+        type: "task",
+        title: task.title,
+        meta: `${date === today ? "Due today" : "Due"} · priority ${task.priority.score} · ${task.estimated_minutes} min`,
+      });
+    }
+    return { date, items };
+  });
 }
 
 export function WeeklyAgenda({
@@ -119,28 +149,34 @@ export function WeeklyAgenda({
   error = "",
   today = localDateKey(new Date()),
 }: WeeklyAgendaProps) {
-  const [view, setView] = useState<"day" | "week">("week");
+  const [view, setView] = useState<"day" | "week" | "month">("week");
   const [selectedStart, setSelectedStart] = useState<string | null>(null);
-  const start = selectedStart ?? today;
-  const span = view === "week" ? 7 : 1;
+  const selected = selectedStart ?? today;
+  const start = view === "month" ? monthStart(selected) : selected;
+  const span = view === "month"
+    ? new Date(`${shiftDate(monthStart(start, 1), -1)}T12:00:00`).getDate()
+    : view === "week" ? 7 : 1;
   const end = shiftDate(start, span - 1);
-  const days = Array.from({ length: span }, (_, index) => {
-    const date = shiftDate(start, index);
-    return { date, items: itemsForDay(date, today, tasks, events) };
-  });
-  const itemCount = days.reduce((count, { items }) => count + items.length, 0);
+  const days = agendaDays(start, span, today, tasks, events);
+  const itemCount = new Set(days.flatMap(({ items }) => items.map(({ id }) => id))).size;
+  const monthLabel = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" })
+    .format(new Date(`${start}T12:00:00`));
+  const visibleDays = view === "month" ? days.filter(({ date }) => date === selected) : days;
 
   function move(direction: -1 | 1) {
-    const target = shiftDate(start, direction * span);
-    setSelectedStart(target === today ? null : target);
+    setSelectedStart(view === "month" ? monthStart(start, direction) : shiftDate(start, direction * span));
   }
 
   return (
     <section className="panel weekly-agenda" aria-labelledby="weekly-agenda-title">
       <div className="panel-heading">
         <div>
-          <p className="eyebrow" aria-live="polite">{rangeLabel(start, end)}</p>
-          <h2 id="weekly-agenda-title">{view === "week" ? "Weekly agenda" : "Daily agenda"}</h2>
+          <p className="eyebrow" aria-live="polite">
+            {view === "month" ? monthLabel : rangeLabel(start, end)}
+          </p>
+          <h2 id="weekly-agenda-title">
+            {view === "month" ? "Monthly calendar" : view === "week" ? "Weekly agenda" : "Daily agenda"}
+          </h2>
         </div>
         <span className="count-badge" aria-label={`${itemCount} scheduled items`}>
           {itemCount}
@@ -151,6 +187,7 @@ export function WeeklyAgenda({
         <div role="group" aria-label="Agenda view">
           <button type="button" aria-pressed={view === "day"} onClick={() => setView("day")}>Day</button>
           <button type="button" aria-pressed={view === "week"} onClick={() => setView("week")}>Week</button>
+          <button type="button" aria-pressed={view === "month"} onClick={() => setView("month")}>Month</button>
         </div>
         <div role="group" aria-label="Agenda date navigation">
           <button type="button" onClick={() => move(-1)}>Previous {view}</button>
@@ -163,32 +200,48 @@ export function WeeklyAgenda({
       {loading ? (
         <p className="empty" role="status">Building your local agenda…</p>
       ) : (
-        <ol className={view === "day" ? "agenda-days agenda-single-day" : "agenda-days"} key={start}>
-          {days.map(({ date, items }) => {
-            const label = dayLabel(date, today);
-            return (
-              <li className={date === today ? "agenda-day agenda-today" : "agenda-day"} key={date}>
-                <header>
-                  <strong>{label.weekday}</strong>
-                  <span>{label.date}</span>
-                </header>
-                {items.length === 0 ? (
-                  <p className="agenda-open">Open</p>
-                ) : (
-                  <ul>
-                    {items.map((item) => (
-                      <li className={`agenda-item agenda-${item.type}`} key={item.id}>
-                        <span>{item.type}</span>
-                        <strong>{item.title}</strong>
-                        <small>{item.meta}</small>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </li>
-            );
-          })}
-        </ol>
+        <>
+          {view === "month" && (
+            <MonthCalendar
+              days={days}
+              label={monthLabel}
+              selected={selected}
+              today={today}
+              onSelect={setSelectedStart}
+              onMove={(offset) => setSelectedStart(shiftDate(selected, offset))}
+            />
+          )}
+          <ol
+            className={view === "week" ? "agenda-days" : "agenda-days agenda-single-day"}
+            aria-label={view === "month" ? "Selected day agenda" : undefined}
+            key={start}
+          >
+            {visibleDays.map(({ date, items }) => {
+              const label = dayLabel(date, today);
+              return (
+                <li className={date === today ? "agenda-day agenda-today" : "agenda-day"} key={date}>
+                  <header>
+                    <strong>{label.weekday}</strong>
+                    <span>{label.date}</span>
+                  </header>
+                  {items.length === 0 ? (
+                    <p className="agenda-open">Open</p>
+                  ) : (
+                    <ul>
+                      {items.map((item) => (
+                        <li className={`agenda-item agenda-${item.type}`} key={item.id}>
+                          <span>{item.type}</span>
+                          <strong>{item.title}</strong>
+                          <small>{item.meta}</small>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        </>
       )}
       {!loading && !error && itemCount === 0 && (
         <p className="agenda-summary">Nothing is scheduled yet. Unallocated time is a valid plan.</p>
